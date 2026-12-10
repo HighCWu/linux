@@ -16,6 +16,9 @@
 #include <linux/audit.h>
 #include <linux/slab.h>
 #include <linux/bug.h>
+#ifdef CONFIG_WASM
+#include <asm/wasm_vfs_seq.h>
+#endif
 
 /* Are there any inode/mount/sb objects watched with priority prio or above? */
 static inline bool fsnotify_sb_has_priority_watchers(struct super_block *sb,
@@ -430,6 +433,9 @@ static inline void fsnotify_access(struct file *file)
  */
 static inline void fsnotify_modify(struct file *file)
 {
+#ifdef CONFIG_WASM
+	wasm_note_vfs_modify(file_inode(file));
+#endif
 	fsnotify_file(file, FS_MODIFY);
 }
 
@@ -490,6 +496,11 @@ static inline void fsnotify_change(struct dentry *dentry, unsigned int ia_valid)
 
 	if (ia_valid & ATTR_MODE)
 		mask |= FS_ATTRIB;
+
+#ifdef CONFIG_WASM
+	if (mask & FS_MODIFY)
+		wasm_note_vfs_modify(d_inode(dentry));
+#endif
 
 	if (mask)
 		fsnotify_dentry(dentry, mask);

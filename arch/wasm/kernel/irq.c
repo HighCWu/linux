@@ -47,6 +47,11 @@ u64 wasm_get_timer_deadline(void)
 	return __this_cpu_read(timer_deadline_ns);
 }
 
+bool wasm_has_pending_irq(void)
+{
+	return atomic64_read(&this_cpu_ptr(&irq_pending)->summary) != 0;
+}
+
 void __cpuidle arch_cpu_idle(void)
 {
 	struct pending_irqs *pending = this_cpu_ptr(&irq_pending);

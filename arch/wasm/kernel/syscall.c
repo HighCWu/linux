@@ -4,6 +4,7 @@
 #include <linux/mm.h>
 #include <linux/nommu_mincore.h>
 #include <linux/overflow.h>
+#include <linux/percpu.h>
 #include <linux/preempt.h>
 #include <linux/rcupdate.h>
 #include <linux/resource.h>
@@ -16,9 +17,11 @@
 #include <linux/slab.h>
 #endif
 #include <asm/irq.h>
+#include <asm/mmu.h>
 #include <asm/remote_vm.h>
 #include <asm/mmap_file.h>
 #include <asm/wasm_imports.h>
+#include <asm/wasm_vfs_seq.h>
 #include <asm/worker_checkpoint.h>
 
 static long wasm_mincore_query(unsigned long start, unsigned long pages,
@@ -288,6 +291,49 @@ __attribute__((export_name("user_poll_nested_v1"))) noinstr int
 wasm_user_poll_nested_v1(void)
 {
 	return 1;
+}
+
+/*
+ * Fast read-only pre-check for cooperative user polling (linux_user_poll_v1
+ * poll_needed). Returns 0 when no signal, reschedule, worker barrier, IRQ,
+ * remote-VM request, or periodic RCU/timer check is due.
+ */
+static DEFINE_PER_CPU(unsigned int, wasm_poll_skip_count);
+
+__attribute__((export_name("user_poll_needed_v1"))) noinstr int
+wasm_user_poll_needed_v1(void)
+{
+	struct mm_struct *mm;
+	unsigned int skips;
+
+	if (!current_thread_info()->in_user_context)
+		return 0;
+	if (read_thread_flags() &
+	    (EXIT_TO_USER_MODE_WORK | _TIF_WASM_WORKER_BARRIER))
+		return 1;
+	if (wasm_has_pending_irq())
+		return 1;
+	mm = current->mm;
+	if (mm && atomic_read(&mm->context.remote.state) != WASM_REMOTE_IDLE)
+		return 1;
+	/* Periodically enter user_poll_v1 so clockevent timers and RCU
+	 * quiescent states stay responsive even in syscall-free loops. */
+	skips = __this_cpu_inc_return(wasm_poll_skip_count);
+	if ((skips & 31U) == 0)
+		return 1;
+	return 0;
+}
+
+/*
+ * Monotonic generation counter incremented on every regular/shmem/tmpfs file
+ * data or size mutation across the VM (starting at 1; 0 means unavailable).
+ */
+atomic64_t wasm_vfs_write_seq = ATOMIC64_INIT(1);
+
+__attribute__((export_name("vfs_write_seq_v1"))) noinstr s64
+wasm_vfs_write_seq_v1(void)
+{
+	return atomic64_read(&wasm_vfs_write_seq);
 }
 
 SYSCALL_DEFINE0(wasm_shm_unavailable)
