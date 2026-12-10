@@ -439,6 +439,14 @@ static inline void fsnotify_modify(struct file *file)
 	fsnotify_file(file, FS_MODIFY);
 }
 
+static inline void fsnotify_modify_range(struct file *file, loff_t pos, size_t len)
+{
+#ifdef CONFIG_WASM
+	wasm_note_vfs_modify_range(file_inode(file), pos, len);
+#endif
+	fsnotify_file(file, FS_MODIFY);
+}
+
 /*
  * fsnotify_open - file was opened
  */

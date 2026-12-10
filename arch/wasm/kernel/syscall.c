@@ -1,5 +1,6 @@
 #include <linux/entry-common.h>
 #include <linux/io_uring.h>
+#include <linux/minmax.h>
 #include <linux/mman.h>
 #include <linux/mm.h>
 #include <linux/nommu_mincore.h>
@@ -326,14 +327,141 @@ wasm_user_poll_needed_v1(void)
 
 /*
  * Monotonic generation counter incremented on every regular/shmem/tmpfs file
- * data or size mutation across the VM (starting at 1; 0 means unavailable).
+ * data or size mutation across the VM (starting at 1; 0 means unavailable),
+ * plus a wait-free 512-bucket per-inode dirty 4 KiB page-span tracker so
+ * NOMMU shared-file readers can skip unmodified inodes and refresh only
+ * mutated page spans without scanning whole files.
  */
 atomic64_t wasm_vfs_write_seq = ATOMIC64_INIT(1);
+
+#define WASM_VFS_INO_BUCKETS 512U
+#define WASM_VFS_INO_MASK (WASM_VFS_INO_BUCKETS - 1U)
+#define WASM_VFS_SPAN_MAX_UNION_PAGES 64U
+
+struct wasm_vfs_ino_slot {
+	atomic_t write_lock;
+	atomic_t gen;
+	u64 ino;
+	s64 seq;
+	s64 prev_seq;
+	u64 span; /* (page_count << 32) | page_start; 0 = full refresh */
+};
+
+static struct wasm_vfs_ino_slot wasm_vfs_ino_table[WASM_VFS_INO_BUCKETS];
+
+static inline u32 wasm_vfs_ino_bucket(u64 ino)
+{
+	return (u32)((ino ^ (ino >> 12) ^ (ino >> 24)) & WASM_VFS_INO_MASK);
+}
+
+void wasm_note_vfs_modify_range(const struct inode *inode, loff_t pos, size_t len)
+{
+	struct wasm_vfs_ino_slot *slot;
+	s64 new_seq;
+	u64 ino;
+	u64 new_span = 0;
+
+	if (!inode || !S_ISREG(inode->i_mode))
+		return;
+
+	ino = (u64)inode->i_ino;
+	if (len > 0 && pos >= 0) {
+		u64 p0 = (u64)pos >> 12;
+		u64 p1 = ((u64)pos + (u64)len - 1ULL) >> 12;
+		if (p1 >= p0 && p1 < (1ULL << 32)) {
+			u64 cnt = p1 - p0 + 1ULL;
+			if (cnt < (1ULL << 32))
+				new_span = (cnt << 32) | p0;
+		}
+	}
+
+	slot = &wasm_vfs_ino_table[wasm_vfs_ino_bucket(ino)];
+	while (atomic_cmpxchg_acquire(&slot->write_lock, 0, 1) != 0)
+		cpu_relax();
+	atomic_inc(&slot->gen);
+	smp_wmb();
+
+	new_seq = atomic64_inc_return(&wasm_vfs_write_seq);
+	if (new_span != 0 && slot->ino == ino && slot->span != 0) {
+		u64 old_p0 = slot->span & 0xFFFFFFFFULL;
+		u64 old_p1 = old_p0 + (slot->span >> 32) - 1ULL;
+		u64 new_p0 = new_span & 0xFFFFFFFFULL;
+		u64 new_p1 = new_p0 + (new_span >> 32) - 1ULL;
+		u64 u_p0 = min(old_p0, new_p0);
+		u64 u_p1 = max(old_p1, new_p1);
+		u64 u_cnt = u_p1 - u_p0 + 1ULL;
+		if (u_cnt <= WASM_VFS_SPAN_MAX_UNION_PAGES) {
+			slot->span = (u_cnt << 32) | u_p0;
+			slot->seq = new_seq;
+		} else {
+			slot->prev_seq = slot->seq;
+			slot->span = new_span;
+			slot->seq = new_seq;
+		}
+	} else if (new_span != 0) {
+		slot->prev_seq = slot->seq;
+		slot->ino = ino;
+		slot->span = new_span;
+		slot->seq = new_seq;
+	} else {
+		slot->prev_seq = new_seq;
+		slot->ino = ino;
+		slot->span = 0;
+		slot->seq = new_seq;
+	}
+
+	smp_wmb();
+	atomic_inc(&slot->gen);
+	atomic_set_release(&slot->write_lock, 0);
+}
 
 __attribute__((export_name("vfs_write_seq_v1"))) noinstr s64
 wasm_vfs_write_seq_v1(void)
 {
 	return atomic64_read(&wasm_vfs_write_seq);
+}
+
+__attribute__((export_name("vfs_ino_write_seq_v1"))) noinstr s64
+wasm_vfs_ino_write_seq_v1(s64 ino)
+{
+	struct wasm_vfs_ino_slot *slot = &wasm_vfs_ino_table[wasm_vfs_ino_bucket((u64)ino)];
+	int g1 = atomic_read(&slot->gen);
+	s64 seq;
+
+	if (g1 & 1)
+		return atomic64_read(&wasm_vfs_write_seq);
+	smp_rmb();
+	seq = READ_ONCE(slot->seq);
+	smp_rmb();
+	if (atomic_read(&slot->gen) != g1)
+		return atomic64_read(&wasm_vfs_write_seq);
+	return seq;
+}
+
+__attribute__((export_name("vfs_ino_dirty_span_v1"))) noinstr s64
+wasm_vfs_ino_dirty_span_v1(s64 ino, s64 since_seq)
+{
+	struct wasm_vfs_ino_slot *slot = &wasm_vfs_ino_table[wasm_vfs_ino_bucket((u64)ino)];
+	int g1 = atomic_read(&slot->gen);
+	u64 s_ino, s_span;
+	s64 s_seq, s_prev;
+
+	if (g1 & 1)
+		return -1;
+	smp_rmb();
+	s_seq = READ_ONCE(slot->seq);
+	s_prev = READ_ONCE(slot->prev_seq);
+	s_ino = READ_ONCE(slot->ino);
+	s_span = READ_ONCE(slot->span);
+	smp_rmb();
+	if (atomic_read(&slot->gen) != g1)
+		return -1;
+
+	if (s_seq <= since_seq)
+		return 0;
+	if (s_ino == (u64)ino && s_prev <= since_seq && s_span != 0)
+		return (s64)s_span;
+	return -1;
 }
 
 SYSCALL_DEFINE0(wasm_shm_unavailable)

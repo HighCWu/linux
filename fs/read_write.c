@@ -827,19 +827,23 @@ ssize_t vfs_write(struct file *file, const char __user *buf, size_t count, loff_
 		return ret;
 	if (count > MAX_RW_COUNT)
 		count =  MAX_RW_COUNT;
-	file_start_write(file);
-	if (file->f_op->write)
-		ret = file->f_op->write(file, buf, count, pos);
-	else if (file->f_op->write_iter)
-		ret = new_sync_write(file, buf, count, pos);
-	else
-		ret = -EINVAL;
-	if (ret > 0) {
-		fsnotify_modify(file);
-		add_wchar(current, ret);
+	{
+		loff_t start_pos = pos ? *pos : 0;
+
+		file_start_write(file);
+		if (file->f_op->write)
+			ret = file->f_op->write(file, buf, count, pos);
+		else if (file->f_op->write_iter)
+			ret = new_sync_write(file, buf, count, pos);
+		else
+			ret = -EINVAL;
+		if (ret > 0) {
+			fsnotify_modify_range(file, start_pos, (size_t)ret);
+			add_wchar(current, ret);
+		}
+		inc_syscw(current);
+		file_end_write(file);
 	}
-	inc_syscw(current);
-	file_end_write(file);
 	return ret;
 }
 
@@ -1197,14 +1201,18 @@ static ssize_t vfs_writev(struct file *file, const struct iovec __user *vec,
 	if (ret < 0)
 		goto out;
 
-	file_start_write(file);
-	if (file->f_op->write_iter)
-		ret = do_iter_readv_writev(file, &iter, pos, WRITE, flags);
-	else
-		ret = do_loop_readv_writev(file, &iter, pos, WRITE, flags);
-	if (ret > 0)
-		fsnotify_modify(file);
-	file_end_write(file);
+	{
+		loff_t start_pos = pos ? *pos : 0;
+
+		file_start_write(file);
+		if (file->f_op->write_iter)
+			ret = do_iter_readv_writev(file, &iter, pos, WRITE, flags);
+		else
+			ret = do_loop_readv_writev(file, &iter, pos, WRITE, flags);
+		if (ret > 0)
+			fsnotify_modify_range(file, start_pos, (size_t)ret);
+		file_end_write(file);
+	}
 out:
 	kfree(iov);
 	return ret;
