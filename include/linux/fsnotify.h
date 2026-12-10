@@ -439,10 +439,18 @@ static inline void fsnotify_modify(struct file *file)
 	fsnotify_file(file, FS_MODIFY);
 }
 
-static inline void fsnotify_modify_range(struct file *file, loff_t pos, size_t len)
+static inline void fsnotify_modify_written(struct file *file, const loff_t *pos,
+					   loff_t start, ssize_t written, rwf_t flags)
 {
 #ifdef CONFIG_WASM
-	wasm_note_vfs_modify_range(file_inode(file), pos, len);
+	/* Append can relocate a write while holding the inode lock. Only
+	 * advertise a range when the completed write confirms its position.
+	 */
+	if (pos && start >= 0 && *pos >= written && *pos - written == start &&
+	    !(READ_ONCE(file->f_flags) & O_APPEND) && !(flags & RWF_APPEND))
+		wasm_note_vfs_modify_range(file_inode(file), start, written);
+	else
+		wasm_note_vfs_modify(file_inode(file));
 #endif
 	fsnotify_file(file, FS_MODIFY);
 }

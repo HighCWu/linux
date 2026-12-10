@@ -838,7 +838,7 @@ ssize_t vfs_write(struct file *file, const char __user *buf, size_t count, loff_
 		else
 			ret = -EINVAL;
 		if (ret > 0) {
-			fsnotify_modify_range(file, start_pos, (size_t)ret);
+			fsnotify_modify_written(file, pos, start_pos, ret, 0);
 			add_wchar(current, ret);
 		}
 		inc_syscw(current);
@@ -1210,7 +1210,7 @@ static ssize_t vfs_writev(struct file *file, const struct iovec __user *vec,
 		else
 			ret = do_loop_readv_writev(file, &iter, pos, WRITE, flags);
 		if (ret > 0)
-			fsnotify_modify_range(file, start_pos, (size_t)ret);
+			fsnotify_modify_written(file, pos, start_pos, ret, flags);
 		file_end_write(file);
 	}
 out:
