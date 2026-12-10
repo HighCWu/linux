@@ -53,10 +53,11 @@
                     if fileMmap then
                       ''
                         make HOSTCC=$HOSTCC -j$NIX_BUILD_CORES ${defconfig}
-                        bash scripts/config --enable WASM_FILE_MMAP --enable WASM_FILE_MMAP_STREAM
+                        bash scripts/config --enable WASM_FILE_MMAP --enable WASM_FILE_MMAP_STREAM --enable MEMFD_CREATE
                         make HOSTCC=$HOSTCC -j$NIX_BUILD_CORES olddefconfig
                         grep -qx 'CONFIG_WASM_FILE_MMAP=y' .config
                         grep -qx 'CONFIG_WASM_FILE_MMAP_STREAM=y' .config
+                        grep -qx 'CONFIG_MEMFD_CREATE=y' .config
                       ''
                     else
                       "make HOSTCC=$HOSTCC -j$NIX_BUILD_CORES ${defconfig}";

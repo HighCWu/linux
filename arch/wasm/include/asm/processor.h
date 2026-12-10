@@ -26,7 +26,7 @@ static inline void prepare_to_copy(struct task_struct *tsk)
 
 static inline unsigned long __get_wchan(struct task_struct *p)
 {
-	BUG();
+	/* Wasm does not expose kernel stack unwinding for /proc/<pid>/wchan. */
 	return 0;
 }
 
