@@ -29,7 +29,7 @@ bool erofs_is_single_bdev(struct super_block *sb)
 		return false;
 	sbi = EROFS_SB(sb);
 	return sbi->devs && !sbi->devs->extra_devices &&
-		!sbi->dif0.file && !sbi->dif0.fscache && !sbi->dif0.fsoff;
+		!sbi->dif0.file && !sbi->dif0.fsoff;
 }
 EXPORT_SYMBOL_GPL(erofs_is_single_bdev);
 
