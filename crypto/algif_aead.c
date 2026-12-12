@@ -132,11 +132,6 @@ static int _aead_recvmsg(struct socket *sock, struct msghdr *msg,
 	 */
 	used -= ctx->aead_assoclen;
 
-	/* The Wasm staging buffer is owned by this synchronous call only. */
-	if (IS_ENABLED(CONFIG_WASM) && user_backed_iter(&msg->msg_iter) &&
-	    msg->msg_iocb && !is_sync_kiocb(msg->msg_iocb))
-		return -EOPNOTSUPP;
-
 	/* Allocate cipher request for current operation. */
 	areq = af_alg_alloc_areq(sk, sizeof(struct af_alg_async_req) +
 				     crypto_aead_reqsize(tfm) + ivsize);
