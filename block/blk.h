@@ -425,12 +425,11 @@ static inline bool bio_may_need_split(struct bio *bio,
 	if ((bv->bv_offset | bv->bv_len) & lim->dma_alignment)
 		return true;
 	/*
-	 * The single-segment fast path skips bio_split_io_at(), which normally
-	 * validates each vector against dma_alignment.  Keep Wasm I/O on that
-	 * validation path when its current vector is not DMA aligned.
+	 * A partial bio can be misaligned even when the full vector is
+	 * aligned. Check the effective range before using the fast path.
 	 */
 	if (IS_ENABLED(CONFIG_WASM) &&
-	    (((bv->bv_offset + bio->bi_iter.bi_bvec_done) |
+	    ((mp_bvec_iter_offset(bio->bi_io_vec, bio->bi_iter) |
 	      bio->bi_iter.bi_size) & lim->dma_alignment))
 		return true;
 	return bv->bv_len + bv->bv_offset > lim->max_fast_segment_size;
