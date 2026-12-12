@@ -189,7 +189,17 @@ unsigned long noinstr arch_local_save_flags(void)
 static void noinstr run_irqs(void)
 {
 	struct pending_irqs *p = this_cpu_ptr(&irq_pending);
-	u64 summary = atomic64_xchg(&p->summary, 0);
+	u64 summary;
+
+	/*
+	 * Most IRQ restores have nothing to drain. A zero Wasm atomic load
+	 * observes the same empty state as an exchange of zero. An IRQ posted
+	 * after that point stays pending for the next delivery boundary.
+	 * Only the exchange may claim bits, including any racing publication.
+	 */
+	if (likely(!atomic64_read(&p->summary)))
+		return;
+	summary = atomic64_xchg(&p->summary, 0);
 
 	while (summary) {
 		int word = __ffs64(summary);
