@@ -86,6 +86,28 @@ syscall_handler_t syscall_table[__NR_syscalls] = {
 #undef sys_shmdt
 };
 
+/* Limit sampling to plain nonblocking timekeeper reads.
+ * Keep ordinary entry ordering for dynamic clocks, pending work and
+ * all syscalls which might wait for the timer being polled. */
+static inline bool can_sample_clock(long nr, const struct pt_regs *regs)
+{
+	switch (nr) {
+	case __NR_clock_gettime:
+#ifdef __NR_clock_gettime64
+	case __NR_clock_gettime64:
+#endif
+		break;
+	default:
+		return false;
+	}
+	if (regs->syscall_args[0] != CLOCK_REALTIME &&
+	    regs->syscall_args[0] != CLOCK_MONOTONIC)
+		return false;
+	return !(read_thread_flags() & EXIT_TO_USER_MODE_WORK) &&
+		!wasm_has_pending_irq() && current->mm &&
+		atomic_read(&current->mm->context.remote.state) == WASM_REMOTE_IDLE;
+}
+
 __attribute__((export_name("syscall"))) noinstr long
 wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 	     unsigned long arg2, unsigned long arg3, unsigned long arg4,
@@ -97,6 +119,8 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 	bool first_entry = true;
 
 	for (;;) {
+		bool sample_clock;
+
 		/*
 		 * Reactivate the kernel context before any instrumentable work,
 		 * user-stack import, or RCU operation. A restart follows a real
@@ -139,7 +163,9 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 		 * kernel for syscalls; nothing else polls the clockevent deadline
 		 * for it.
 		 */
-		wasm_timer_check();
+		sample_clock = can_sample_clock(nr, regs);
+		if (!sample_clock)
+			wasm_timer_check();
 		wasm_service_remote_request(current);
 
 		if (nr == __NR_sigaltstack && sp_error)
@@ -154,7 +180,25 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 			 * while acquiring a userspace mutex). Nested calls use the
 			 * same task_pt_regs storage. Preserve the outer entry state,
 			 * including any ptrace edits, before reporting its exit. */
-			result = syscall_table[nr](regs);
+			if (sample_clock) {
+				unsigned long switches = current->nvcsw + current->nivcsw;
+				u64 deadline = wasm_get_timer_deadline();
+				u64 now;
+
+				wasm_clock_sample_begin();
+				result = syscall_table[nr](regs);
+				now = wasm_clock_sample_end();
+				/* The clocksource may not have run. Discard samples
+				 * after a switch, timer reprogramming or a failed
+				 * query. A zero sample requests a fresh host read. */
+				if (result || switches != current->nvcsw + current->nivcsw ||
+				    deadline != wasm_get_timer_deadline() ||
+				    wasm_has_pending_irq() || need_resched())
+					now = 0;
+				wasm_timer_check_sample(now);
+			} else {
+				result = syscall_table[nr](regs);
+			}
 			*regs = entered;
 			regs->syscall_return = result;
 		}

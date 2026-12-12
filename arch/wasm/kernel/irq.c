@@ -108,25 +108,32 @@ void __cpuidle arch_cpu_idle(void)
  * polling the deadline the hrtimer never fires while the task keeps running (or
  * spins in a tight syscall loop), so the signal is never delivered.
  *
- * Poll the deadline on every entry to the kernel from user mode. An expired
+ * Poll the deadline on each syscall. A plain time read can supply its own
+ * clocksource sample before the syscall returns to user mode. An expired
  * deadline raises TIMER_IRQ; restoring the (enabled) irq state then runs
  * hrtimer_interrupt, which expires the timer and makes the signal pending so it
  * is delivered on the way back to user space. Cooperative-only: a task that
  * never re-enters the kernel still cannot be preempted.
  */
-void wasm_timer_check(void)
+void wasm_timer_check_sample(u64 now)
 {
 	unsigned long flags;
 	u64 deadline;
 
 	local_irq_save(flags);
 	deadline = __this_cpu_read(timer_deadline_ns);
-	if (deadline &&
-	    (s64)(wasm_kernel_get_now_nsec() - deadline) >= 0) {
+	if (deadline && !now)
+		now = wasm_kernel_get_now_nsec();
+	if (deadline && (s64)(now - deadline) >= 0) {
 		__this_cpu_write(timer_deadline_ns, 0);
 		pend_irq(this_cpu_ptr(&irq_pending), TIMER_IRQ);
 	}
 	local_irq_restore(flags);
+}
+
+void wasm_timer_check(void)
+{
+	wasm_timer_check_sample(0);
 }
 
 /*

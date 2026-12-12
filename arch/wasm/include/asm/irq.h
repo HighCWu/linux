@@ -12,6 +12,9 @@ int wasm_alloc_irq(void);
 void wasm_free_irq(int irq);
 u64 wasm_get_timer_deadline(void);
 void wasm_timer_check(void);
+void wasm_timer_check_sample(u64 now);
+void wasm_clock_sample_begin(void);
+u64 wasm_clock_sample_end(void);
 bool wasm_has_pending_irq(void);
 
 #include <asm-generic/irq.h>

@@ -42,17 +42,53 @@ void __const_udelay(unsigned long xloops)
 	__delay(xloops / 0x10c7ul); /* 2**32 / 1000000 (rounded up) */
 }
 
-unsigned long long sched_clock(void)
+/* One private slot per kernel instance. Never expose this value as the
+ * result of a time query. Only a clocksource read in the current syscall
+ * may provide a sample for the clockevent deadline check. */
+__asm__(".globaltype wasm_clock_sample, i64\nwasm_clock_sample:\n");
+
+static inline void set_clock_sample(u64 now)
+{
+	__asm__ volatile("local.get %0\n"
+			 "global.set wasm_clock_sample" :: "r"(now));
+}
+
+void wasm_clock_sample_begin(void)
+{
+	set_clock_sample(0);
+}
+
+u64 wasm_clock_sample_end(void)
+{
+	u64 now;
+
+	__asm__ volatile("global.get wasm_clock_sample\n"
+			 "local.set %0" : "=r"(now));
+	set_clock_sample(0);
+	return now;
+}
+
+static inline u64 read_clock(bool record)
 {
 	static u64 origin = 0;
+	u64 now;
+
 	if (!origin)
 		origin = wasm_kernel_get_now_nsec();
-	return wasm_kernel_get_now_nsec() - origin;
+	now = wasm_kernel_get_now_nsec();
+	if (record)
+		set_clock_sample(now);
+	return now - origin;
+}
+
+unsigned long long sched_clock(void)
+{
+	return read_clock(false);
 }
 
 static u64 clock_read(struct clocksource *cs)
 {
-	return sched_clock();
+	return read_clock(true);
 }
 
 static struct clocksource clocksource = {
