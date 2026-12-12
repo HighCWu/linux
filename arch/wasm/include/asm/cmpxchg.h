@@ -15,4 +15,9 @@
 		__old;                                                   \
 	})
 
+/* Wasm has native atomic compare/exchange at both word sizes. The
+ * cross-CPU operation also satisfies the local exclusion contract. */
+#define arch_cmpxchg_local(ptr, old, new) arch_cmpxchg(ptr, old, new)
+#define arch_cmpxchg64_local(ptr, old, new) arch_cmpxchg(ptr, old, new)
+
 #endif
