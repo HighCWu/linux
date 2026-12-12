@@ -81,6 +81,9 @@ int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
 	}
 
 	/* make various checks */
+	if (!newsize)
+		return 0;
+
 	order = get_order(newsize);
 	if (unlikely(order > MAX_PAGE_ORDER))
 		return -EFBIG;

@@ -97,6 +97,8 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 	bool first_entry = true;
 
 	for (;;) {
+		bool dispatch;
+
 		/*
 		 * Reactivate the kernel context before any instrumentable work,
 		 * user-stack import, or RCU operation. A restart follows a real
@@ -130,8 +132,7 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 		regs->syscall_nr = nr;
 		/* Entry tracing may skip execution and supply its own result. */
 		regs->syscall_return = -ENOSYS;
-		nr = syscall_enter_from_user_mode_work(regs, nr);
-		regs->syscall_nr = nr;
+		dispatch = syscall_enter_from_user_mode_work(regs, &nr);
 		regs->restart_syscall_nr = -1;
 
 		/*
@@ -141,6 +142,10 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 		 */
 		wasm_timer_check();
 		wasm_service_remote_request(current);
+
+		/* A skipped entry retains the result supplied by entry work. */
+		if (!dispatch)
+			goto out;
 
 		if (nr == __NR_sigaltstack && sp_error)
 			regs->syscall_return = sp_error;
@@ -159,6 +164,7 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 			regs->syscall_return = result;
 		}
 
+out:
 		instrumentation_end();
 		syscall_exit_to_user_mode(regs);
 		regs->user_mode = 1;

@@ -25,7 +25,7 @@
                 }:
                 pkgs.stdenvNoCC.mkDerivation {
                   pname = if fileMmap then "linux-${variant}-file-mmap" else "linux-${variant}";
-                  version = "7.1.5-wasm";
+                  version = "7.3.8-wasm";
                   src = ./.;
 
                   nativeBuildInputs = with pkgs; [
