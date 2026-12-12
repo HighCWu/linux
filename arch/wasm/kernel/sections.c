@@ -3,6 +3,7 @@
 
 #include <linux/memblock.h>
 #include <linux/of_fdt.h>
+#include <asm/percpu.h>
 
 #undef __con_initcall_start
 #undef __con_initcall_end
@@ -54,6 +55,7 @@ struct section_mapping {
 };
 
 static struct section_mapping percpu_sections[5];
+struct wasm_percpu_range wasm_percpu_main __ro_after_init;
 
 void *__percpu_section_remap(const void __percpu *addr)
 {
@@ -172,4 +174,19 @@ void __init init_sections(unsigned long node)
 	percpu_sections[4].start = percpu_shared_aligned.start;
 	percpu_sections[4].end = percpu_shared_aligned.end;
 	percpu_sections[4].mapped = here;
+
+	/* Preserve first-match order even if the supplied section ranges
+	 * overlap. Only the original input bytes belong to the fast range.
+	 */
+	if (percpu.end <= percpu.start)
+		return;
+	for (int i = 0; i < 3; ++i) {
+		const struct section_mapping *map = &percpu_sections[i];
+
+		if (map->start < percpu.end && percpu.start < map->end)
+			return;
+	}
+	wasm_percpu_main.start = (unsigned long)percpu.start;
+	wasm_percpu_main.mapped = percpu_sections[3].mapped;
+	wasm_percpu_main.size = (unsigned long)percpu.end - wasm_percpu_main.start;
 }
