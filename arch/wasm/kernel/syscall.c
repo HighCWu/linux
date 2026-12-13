@@ -86,6 +86,14 @@ syscall_handler_t syscall_table[__NR_syscalls] = {
 #undef sys_shmdt
 };
 
+static noinline void wasm_syscall_periodic_work(struct wasm_cpu_timer *t)
+{
+	t->syscall_countdown = WASM_TIMER_SYSCALL_BUDGET;
+	rcu_note_context_switch(false);
+	if (t->deadline_ns)
+		wasm_timer_check();
+}
+
 __attribute__((export_name("syscall"))) noinstr long
 wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 	     unsigned long arg2, unsigned long arg3, unsigned long arg4,
@@ -106,6 +114,9 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 	ti->syscall_nesting++;
 
 	for (;;) {
+		struct wasm_cpu_timer *t;
+		struct mm_struct *mm;
+
 		/*
 		 * Reactivate the kernel context before any instrumentable work,
 		 * user-stack import, or RCU operation. A restart follows a real
@@ -115,12 +126,6 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 		enter_from_user_mode(regs);
 		instrumentation_begin();
 		regs->user_mode = 0;
-		/*
-		 * With no asynchronous user trap, this entry proves a userspace
-		 * quiescent state even under the default tick accounting config.
-		 * Report it only after the generic entry has reactivated RCU.
-		 */
-		rcu_note_context_switch(false);
 		local_irq_enable();
 
 		if (first_entry) {
@@ -158,12 +163,22 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 		}
 
 		/*
-		 * Deliver timers armed against a busy task that only enters the
-		 * kernel for syscalls; nothing else polls the clockevent deadline
-		 * for it.
+		 * Amortize RCU quiescent-state reporting and timer deadline
+		 * polling across WASM_TIMER_SYSCALL_BUDGET syscalls.
 		 */
-		wasm_timer_check_syscall();
-		wasm_service_remote_request(current);
+		t = (struct wasm_cpu_timer *)get_current_wasm_timer();
+		if (likely(t)) {
+			u32 count = t->syscall_countdown;
+
+			if (unlikely(count <= 1))
+				wasm_syscall_periodic_work(t);
+			else
+				t->syscall_countdown = count - 1;
+		}
+		mm = READ_ONCE(current->mm);
+		if (unlikely(mm && atomic_read(&mm->context.remote.state) ==
+					   WASM_REMOTE_PUBLISHED))
+			wasm_service_remote_request(current);
 
 		if (nr == __NR_sigaltstack && sp_error)
 			regs->syscall_return = sp_error;

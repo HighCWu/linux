@@ -23,16 +23,18 @@ struct pending_irqs {
 	atomic64_t words[NR_IRQS / 64];
 };
 
-#define WASM_TIMER_SYSCALL_BUDGET 64U
-
-struct wasm_cpu_timer {
-	u64 deadline_ns;
-	u32 syscall_countdown;
-};
-
-static DEFINE_PER_CPU(unsigned long, irqflags);
 static DEFINE_PER_CPU(struct pending_irqs, irq_pending);
 static DEFINE_PER_CPU(struct wasm_cpu_timer, wasm_timer);
+
+void *wasm_cpu_irq_summary_ptr(int cpu)
+{
+	return &per_cpu_ptr(&irq_pending, cpu)->summary.counter;
+}
+
+void *wasm_cpu_timer_ptr(int cpu)
+{
+	return per_cpu_ptr(&wasm_timer, cpu);
+}
 
 /* delivery target per hwirq, maintained by wasm_irq_set_affinity */
 static u32 irq_target[NR_IRQS];
@@ -208,11 +210,6 @@ static void noinstr run_irq(irq_hw_number_t hwirq)
 	local_irq_restore(flags);
 }
 
-unsigned long noinstr arch_local_save_flags(void)
-{
-	return __this_cpu_read(irqflags);
-}
-
 static void noinstr run_irqs(void)
 {
 	struct pending_irqs *p = this_cpu_ptr(&irq_pending);
@@ -270,11 +267,10 @@ trigger_irq(unsigned int irq)
 	trigger_irq_for_cpu(READ_ONCE(irq_target[irq]), irq);
 }
 
-void noinstr arch_local_irq_restore(unsigned long flags)
+void noinstr wasm_run_pending_irqs(void)
 {
-	if (flags == ARCH_IRQ_ENABLED && !in_interrupt())
+	if (!in_interrupt())
 		run_irqs();
-	__this_cpu_write(irqflags, flags);
 }
 
 #ifdef CONFIG_SMP

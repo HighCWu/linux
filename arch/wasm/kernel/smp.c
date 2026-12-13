@@ -117,6 +117,7 @@ int arch_show_interrupts(struct seq_file *p, int prec)
 void __init smp_prepare_boot_cpu(void)
 {
 	BUG_ON(smp_processor_id() != 0);
+	wasm_mark_percpu_ready();
 }
 
 /* Called in main to prepare secondary cpus */

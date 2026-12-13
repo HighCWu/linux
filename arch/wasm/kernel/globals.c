@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: GPL-2.0
 #include <asm/smp.h>
 #include <asm/asm.h>
+#include <asm/irq.h>
 #include <asm/page.h>
+#include <asm/percpu.h>
 #include <asm/thread_info.h>
 #include <linux/cache.h>
 #include <linux/screen_info.h>
@@ -10,22 +13,35 @@ struct task_struct *current_tasks[NR_CPUS] = { 0 };
 
 struct screen_info screen_info = {};
 
-__asm__(".globaltype current_cpu, i32\ncurrent_cpu:\n"
-	".globaltype current_task, " WASM_PTR_TYPE "\ncurrent_task:\n"
-	".globaltype thread_done, i32\nthread_done:\n");
+static bool wasm_percpu_ready;
+
+__asm__("current_cpu:\n"
+	"current_task:\n"
+	"thread_done:\n"
+	"current_irqflags:\n"
+	"current_percpu_offset:\n"
+	"current_irq_summary:\n"
+	"current_wasm_timer:\n");
+
+void wasm_refresh_cpu_globals(int cpu)
+{
+	set_current_percpu_offset(__per_cpu_offset[cpu]);
+	set_current_irq_summary(wasm_cpu_irq_summary_ptr(cpu));
+	set_current_wasm_timer(wasm_cpu_timer_ptr(cpu));
+}
+
+void wasm_mark_percpu_ready(void)
+{
+	wasm_percpu_ready = true;
+	wasm_refresh_cpu_globals(0);
+}
 
 void set_current_cpu(int cpu)
 {
 	__asm__ volatile("local.get %0\n"
 			 "global.set current_cpu" ::"r"(cpu));
-}
-int noinstr get_current_cpu(void)
-{
-	int cpu;
-	__asm__ volatile("global.get current_cpu\n"
-			 "local.set %0"
-			 : "=r"(cpu));
-	return cpu;
+	if (wasm_percpu_ready && cpu >= 0)
+		wasm_refresh_cpu_globals(cpu);
 }
 
 void set_current_task(struct task_struct *task)
@@ -34,29 +50,8 @@ void set_current_task(struct task_struct *task)
 	__asm__ volatile("local.get %0\n"
 			 "global.set current_task" ::"r"(task));
 }
-noinstr struct task_struct *get_current_task(void)
-{
-	struct task_struct *task;
-	__asm__ volatile("global.get current_task\n"
-			 "local.set %0"
-			 : "=r"(task));
-	return task;
-}
+
 struct task_struct *get_current_task_on(int cpu)
 {
 	return current_tasks[cpu];
-}
-
-void wasm_set_thread_done(int done)
-{
-	__asm__ volatile("local.get %0\n"
-			 "global.set thread_done" ::"r"(done));
-}
-int wasm_get_thread_done(void)
-{
-	int done;
-	__asm__ volatile("global.get thread_done\n"
-			 "local.set %0"
-			 : "=r"(done));
-	return done;
 }

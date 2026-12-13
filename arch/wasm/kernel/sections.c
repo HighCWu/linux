@@ -187,6 +187,7 @@ void __init init_sections(unsigned long node)
 			return;
 	}
 	wasm_percpu_main.start = (unsigned long)percpu.start;
-	wasm_percpu_main.mapped = percpu_sections[3].mapped;
+	wasm_percpu_main.delta =
+		(unsigned long)percpu_sections[3].mapped - wasm_percpu_main.start;
 	wasm_percpu_main.size = (unsigned long)percpu.end - wasm_percpu_main.start;
 }
