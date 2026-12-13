@@ -336,4 +336,12 @@ struct pipe_inode_info *get_pipe_info(struct file *file, bool for_splice);
 int create_pipe_files(struct file **, int);
 unsigned int round_pipe_size(unsigned int size);
 
+#ifdef CONFIG_WASM
+extern const struct file_operations pipeanon_fops;
+bool anon_pipe_try_read_direct(struct file *filp, char __user *ubuf,
+			       size_t total_len, ssize_t *ret_out);
+bool anon_pipe_try_write_direct(struct file *filp, const char __user *ubuf,
+				size_t total_len, ssize_t *ret_out);
+#endif
+
 #endif

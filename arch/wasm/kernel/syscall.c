@@ -8,6 +8,7 @@
 #include <linux/percpu.h>
 #include <linux/preempt.h>
 #include <linux/rcupdate.h>
+#include <linux/pid_namespace.h>
 #include <linux/resource.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
@@ -414,14 +415,26 @@ static __always_inline bool wasm_try_fast_leaf0(long nr, long *ret_out)
 
 	t->syscall_countdown--;
 	instrumentation_begin();
-	if (nr == __NR_getppid) {
-		rcu_read_lock();
-		*ret_out = task_tgid_vnr(rcu_dereference(current->real_parent));
-		rcu_read_unlock();
-	} else if (nr == __NR_getpid) {
-		*ret_out = task_tgid_vnr(current);
+	if (likely(task_is_in_init_pid_ns(current))) {
+		if (nr == __NR_getppid) {
+			rcu_read_lock();
+			*ret_out = READ_ONCE(rcu_dereference(current->real_parent)->tgid);
+			rcu_read_unlock();
+		} else if (nr == __NR_getpid) {
+			*ret_out = current->tgid;
+		} else {
+			*ret_out = current->pid;
+		}
 	} else {
-		*ret_out = task_pid_vnr(current);
+		if (nr == __NR_getppid) {
+			rcu_read_lock();
+			*ret_out = task_tgid_vnr(rcu_dereference(current->real_parent));
+			rcu_read_unlock();
+		} else if (nr == __NR_getpid) {
+			*ret_out = task_tgid_vnr(current);
+		} else {
+			*ret_out = task_pid_vnr(current);
+		}
 	}
 	instrumentation_end();
 	return true;
@@ -542,6 +555,16 @@ wasm_syscall_fast0(long nr)
 	if (wasm_try_fast_leaf0(nr, &ret))
 		return ret;
 	return wasm_syscall_slow(nr, 0, 0, 0, 0, 0, 0);
+}
+
+__attribute__((export_name("syscall_try_leaf0_v1"))) noinstr long
+wasm_syscall_try_leaf0(long nr)
+{
+	long ret;
+
+	if (likely(wasm_try_fast_leaf0(nr, &ret)))
+		return ret;
+	return -1;
 }
 
 __attribute__((export_name("syscall_fast3_v1"))) noinstr long

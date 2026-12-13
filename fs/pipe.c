@@ -600,6 +600,150 @@ out:
 	return ret;
 }
 
+#ifdef CONFIG_WASM
+bool anon_pipe_try_read_direct(struct file *filp, char __user *ubuf,
+			       size_t total_len, ssize_t *ret_out)
+{
+	struct pipe_inode_info *pipe = filp->private_data;
+	struct pipe_buffer *buf;
+	unsigned int head, tail;
+	size_t chars;
+	bool wake_writer = false;
+
+	if (unlikely(total_len == 0 || total_len > PAGE_SIZE ||
+		     pipe_has_watch_queue(pipe)))
+		return false;
+
+	mutex_lock(&pipe->mutex);
+	head = smp_load_acquire(&pipe->head);
+	tail = pipe->tail;
+	if (unlikely(pipe_empty(head, tail))) {
+		mutex_unlock(&pipe->mutex);
+		return false;
+	}
+
+	buf = pipe_buf(pipe, tail);
+	if (unlikely(buf->ops != &anon_pipe_buf_ops ||
+		     (buf->flags & (PIPE_BUF_FLAG_WHOLE | PIPE_BUF_FLAG_PACKET)) ||
+		     (buf->len < total_len && !pipe_empty(head, tail + 1)))) {
+		mutex_unlock(&pipe->mutex);
+		return false;
+	}
+
+	chars = min_t(size_t, buf->len, total_len);
+	if (unlikely(raw_copy_to_user(ubuf,
+				      (char *)page_address(buf->page) + buf->offset,
+				      chars))) {
+		mutex_unlock(&pipe->mutex);
+		*ret_out = -EFAULT;
+		return true;
+	}
+
+	buf->offset += chars;
+	buf->len -= chars;
+	if (!buf->len) {
+		wake_writer = pipe_full(head, tail, pipe->max_usage);
+		anon_pipe_put_page(pipe, buf->page);
+		buf->ops = NULL;
+		pipe->tail = tail + 1;
+	}
+	mutex_unlock(&pipe->mutex);
+
+	if (unlikely(wake_writer && wq_has_sleeper(&pipe->wr_wait)))
+		wake_up_interruptible_sync_poll(&pipe->wr_wait,
+						EPOLLOUT | EPOLLWRNORM);
+	if (unlikely(pipe->fasync_writers))
+		kill_fasync(&pipe->fasync_writers, SIGIO, POLL_OUT);
+	*ret_out = chars;
+	return true;
+}
+
+bool anon_pipe_try_write_direct(struct file *filp, const char __user *ubuf,
+				size_t total_len, ssize_t *ret_out)
+{
+	struct pipe_inode_info *pipe = filp->private_data;
+	unsigned int head, tail;
+	bool was_empty;
+	struct pipe_buffer *buf;
+	struct page *page;
+
+	if (unlikely(total_len == 0 || total_len > PAGE_SIZE ||
+		     pipe_has_watch_queue(pipe) || is_packetized(filp)))
+		return false;
+
+	mutex_lock(&pipe->mutex);
+	if (unlikely(!pipe->readers)) {
+		mutex_unlock(&pipe->mutex);
+		return false;
+	}
+
+	head = pipe->head;
+	tail = pipe->tail;
+	was_empty = pipe_empty(head, tail);
+	if (!was_empty) {
+		buf = pipe_buf(pipe, head - 1);
+		unsigned int offset = buf->offset + buf->len;
+
+		if (buf->ops == &anon_pipe_buf_ops &&
+		    (buf->flags & PIPE_BUF_FLAG_CAN_MERGE) &&
+		    offset + total_len <= PAGE_SIZE) {
+			if (unlikely(raw_copy_from_user(
+					(char *)page_address(buf->page) + offset,
+					ubuf, total_len))) {
+				mutex_unlock(&pipe->mutex);
+				*ret_out = -EFAULT;
+				return true;
+			}
+			buf->len += total_len;
+			mutex_unlock(&pipe->mutex);
+			if (unlikely(pipe->poll_usage && wq_has_sleeper(&pipe->rd_wait)))
+				wake_up_interruptible_sync_poll(&pipe->rd_wait,
+								EPOLLIN | EPOLLRDNORM);
+			if (unlikely(pipe->fasync_readers))
+				kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
+			*ret_out = total_len;
+			return true;
+		}
+	}
+
+	if (unlikely(pipe_full(head, tail, pipe->max_usage))) {
+		mutex_unlock(&pipe->mutex);
+		return false;
+	}
+
+	page = anon_pipe_get_page(pipe);
+	if (unlikely(!page)) {
+		mutex_unlock(&pipe->mutex);
+		return false;
+	}
+
+	if (unlikely(raw_copy_from_user(page_address(page), ubuf, total_len))) {
+		anon_pipe_put_page(pipe, page);
+		mutex_unlock(&pipe->mutex);
+		*ret_out = -EFAULT;
+		return true;
+	}
+
+	buf = pipe_buf(pipe, head);
+	pipe->head = head + 1;
+	buf->page = page;
+	buf->ops = &anon_pipe_buf_ops;
+	buf->offset = 0;
+	buf->flags = PIPE_BUF_FLAG_CAN_MERGE;
+	buf->len = total_len;
+	mutex_unlock(&pipe->mutex);
+
+	if (unlikely((was_empty || pipe->poll_usage) &&
+		     wq_has_sleeper(&pipe->rd_wait)))
+		wake_up_interruptible_sync_poll(&pipe->rd_wait,
+						EPOLLIN | EPOLLRDNORM);
+	if (unlikely(pipe->fasync_readers))
+		kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
+	*ret_out = total_len;
+	return true;
+}
+#endif
+
 static ssize_t
 fifo_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 {
@@ -1254,7 +1398,11 @@ const struct file_operations pipefifo_fops = {
 	.splice_write	= iter_file_splice_write,
 };
 
+#ifdef CONFIG_WASM
+const struct file_operations pipeanon_fops = {
+#else
 static const struct file_operations pipeanon_fops = {
+#endif
 	.open		= fifo_open,
 	.read_iter	= anon_pipe_read,
 	.write_iter	= anon_pipe_write,

@@ -29,6 +29,7 @@
 #ifdef CONFIG_WASM
 #include <linux/atomic.h>
 #include <linux/mm.h>
+#include <linux/pipe_fs_i.h>
 #ifdef CONFIG_BLOCK
 #include <linux/blkdev.h>
 #endif
@@ -714,6 +715,12 @@ ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
 	if (count > MAX_RW_COUNT)
 		count =  MAX_RW_COUNT;
 
+#ifdef CONFIG_WASM
+	if (file->f_op == &pipeanon_fops &&
+	    anon_pipe_try_read_direct(file, buf, count, &ret)) {
+		/* handled directly */
+	} else
+#endif
 	if (file->f_op->read)
 		ret = file->f_op->read(file, buf, count, pos);
 	else if (file->f_op->read_iter)
@@ -830,6 +837,17 @@ ssize_t vfs_write(struct file *file, const char __user *buf, size_t count, loff_
 	{
 		loff_t start_pos = pos ? *pos : 0;
 
+#ifdef CONFIG_WASM
+		if (file->f_op == &pipeanon_fops &&
+		    anon_pipe_try_write_direct(file, buf, count, &ret)) {
+			if (ret > 0) {
+				fsnotify_modify_written(file, pos, start_pos, ret, 0);
+				add_wchar(current, ret);
+			}
+			inc_syscw(current);
+			return ret;
+		}
+#endif
 		file_start_write(file);
 		if (file->f_op->write)
 			ret = file->f_op->write(file, buf, count, pos);
