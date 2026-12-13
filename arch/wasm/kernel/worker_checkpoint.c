@@ -44,15 +44,18 @@ void wasm_worker_checkpoint_wait(void)
 
 /* Bit 0 = 1 until a host calls worker_checkpoint_hint_v1(0) to opt into
  * active-membership tracking; bits 1..31 count active dynamic Workers. */
-atomic_t wasm_worker_checkpoint_state = ATOMIC_INIT(1);
+struct wasm_fast_global_state wasm_fast_global_state = {
+	.worker_checkpoint = ATOMIC_INIT(1),
+	.remote_published = ATOMIC_INIT(0),
+};
 
 __attribute__((export_name("worker_checkpoint_hint_v1"))) void
 wasm_worker_checkpoint_hint_v1(int delta)
 {
 	if (delta == 0)
-		atomic_andnot(1, &wasm_worker_checkpoint_state);
+		atomic_andnot(1, &wasm_fast_global_state.worker_checkpoint);
 	else
-		atomic_add(delta << 1, &wasm_worker_checkpoint_state);
+		atomic_add(delta << 1, &wasm_fast_global_state.worker_checkpoint);
 }
 
 /* The generic prepare hook runs after ordinary return work, with IRQs off. */
@@ -62,7 +65,7 @@ void wasm_worker_prepare_user_return(struct pt_regs *regs)
 
 	lockdep_assert_irqs_disabled();
 	if (likely(!test_thread_flag(TIF_WASM_WORKER_BARRIER) &&
-		   (!atomic_read(&wasm_worker_checkpoint_state) ||
+		   (!atomic_read(&wasm_fast_global_state.worker_checkpoint) ||
 		    wasm_kernel_worker_checkpoint_v2() == 0)))
 		return;
 	wasm_worker_checkpoint_wait();

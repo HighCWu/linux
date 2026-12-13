@@ -8,7 +8,17 @@
 struct task_struct;
 struct pt_regs;
 
-extern atomic_t wasm_worker_checkpoint_state;
+struct wasm_fast_global_state {
+	atomic_t worker_checkpoint;
+	atomic_t remote_published;
+} __aligned(8);
+
+extern struct wasm_fast_global_state wasm_fast_global_state;
+
+static inline u64 wasm_fast_global_state_read(void)
+{
+	return READ_ONCE(*(const u64 *)&wasm_fast_global_state);
+}
 
 bool wasm_worker_checkpoint_update(struct task_struct *task);
 void wasm_worker_checkpoint_wait(void);

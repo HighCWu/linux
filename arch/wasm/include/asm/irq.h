@@ -12,7 +12,6 @@
 
 struct wasm_cpu_timer {
 	u64 deadline_ns;
-	u32 syscall_countdown;
 };
 
 int wasm_alloc_irq(void);

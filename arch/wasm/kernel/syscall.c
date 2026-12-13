@@ -90,12 +90,17 @@ syscall_handler_t syscall_table[__NR_syscalls] = {
 #undef sys_shmdt
 };
 
-static noinline void wasm_syscall_periodic_work(struct wasm_cpu_timer *t)
+static noinline void wasm_syscall_periodic_work(void)
 {
-	t->syscall_countdown = WASM_TIMER_SYSCALL_BUDGET;
-	rcu_note_context_switch(false);
-	if (t->deadline_ns)
-		wasm_timer_check();
+	struct wasm_cpu_timer *t =
+		(struct wasm_cpu_timer *)get_current_wasm_timer();
+
+	if (likely(t)) {
+		set_current_syscall_countdown(WASM_TIMER_SYSCALL_BUDGET);
+		rcu_note_context_switch(false);
+		if (t->deadline_ns)
+			wasm_timer_check();
+	}
 }
 
 #ifdef CONFIG_64BIT
@@ -128,7 +133,6 @@ static noinline long wasm_syscall_body(long nr, unsigned long arg0,
 	    likely(!((READ_ONCE(ti->syscall_work) &
 		      (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
 		     current->ptrace))) {
-		struct wasm_cpu_timer *t;
 		struct mm_struct *mm;
 		unsigned long ti_work;
 
@@ -145,14 +149,13 @@ static noinline long wasm_syscall_body(long nr, unsigned long arg0,
 		regs->syscall_args[5] = arg5;
 		regs->syscall_nr = nr;
 
-		t = (struct wasm_cpu_timer *)get_current_wasm_timer();
-		if (likely(t)) {
-			u32 count = t->syscall_countdown;
+		{
+			u32 count = get_current_syscall_countdown();
 
 			if (unlikely(count <= 1))
-				wasm_syscall_periodic_work(t);
+				wasm_syscall_periodic_work();
 			else
-				t->syscall_countdown = count - 1;
+				set_current_syscall_countdown(count - 1);
 		}
 		mm = READ_ONCE(current->mm);
 		if (unlikely(mm && atomic_read(&mm->context.remote.state) ==
@@ -168,7 +171,8 @@ static noinline long wasm_syscall_body(long nr, unsigned long arg0,
 		ti_work = read_thread_flags();
 		if (likely(!(ti_work & EXIT_TO_USER_MODE_WORK) &&
 			   !(READ_ONCE(ti->syscall_work) & SYSCALL_WORK_EXIT) &&
-			   !atomic_read(&wasm_worker_checkpoint_state))) {
+			   !atomic_read(
+				   &wasm_fast_global_state.worker_checkpoint))) {
 			instrumentation_end();
 			ti->in_user_context = true;
 			regs->user_mode = 1;
@@ -251,14 +255,13 @@ static noinline long wasm_syscall_body(long nr, unsigned long arg0,
 		 * Amortize RCU quiescent-state reporting and timer deadline
 		 * polling across WASM_TIMER_SYSCALL_BUDGET syscalls.
 		 */
-		t = (struct wasm_cpu_timer *)get_current_wasm_timer();
-		if (likely(t)) {
-			u32 count = t->syscall_countdown;
+		{
+			u32 count = get_current_syscall_countdown();
 
 			if (unlikely(count <= 1))
-				wasm_syscall_periodic_work(t);
+				wasm_syscall_periodic_work();
 			else
-				t->syscall_countdown = count - 1;
+				set_current_syscall_countdown(count - 1);
 		}
 		mm = READ_ONCE(current->mm);
 		if (unlikely(mm && atomic_read(&mm->context.remote.state) ==
@@ -380,7 +383,6 @@ static noinline long wasm_syscall_finish_slow(struct pt_regs *regs, long nr,
 }
 
 static noinline long wasm_try_fast_leaf0_slow(long nr, struct task_struct *tsk,
-					      struct wasm_cpu_timer *t,
 					      u32 count)
 {
 	struct pid *pid;
@@ -389,7 +391,7 @@ static noinline long wasm_try_fast_leaf0_slow(long nr, struct task_struct *tsk,
 	if (nr != __NR_getppid && nr != __NR_getpid && nr != __NR_gettid)
 		return -1;
 
-	t->syscall_countdown = count - 1;
+	set_current_syscall_countdown(count - 1);
 	instrumentation_begin();
 	pid = tsk->thread_pid;
 	if (likely(pid && pid->level == 0)) {
@@ -422,7 +424,6 @@ static __always_inline long wasm_try_fast_leaf0(long nr)
 {
 	struct task_struct *tsk;
 	struct thread_info *ti;
-	struct wasm_cpu_timer *t;
 	const volatile s64 *summary;
 	u32 count;
 
@@ -431,43 +432,39 @@ static __always_inline long wasm_try_fast_leaf0(long nr)
 
 	tsk = current;
 	ti = task_thread_info(tsk);
-	if (unlikely((ti->syscall_nesting |
-		      (READ_ONCE(ti->syscall_work) &
-		       (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
-		      tsk->ptrace |
-		      (read_ti_thread_flags(ti) & EXIT_TO_USER_MODE_WORK) |
-		      atomic_read(&wasm_worker_checkpoint_state) |
-		      atomic_read(&wasm_remote_published_count)) != 0))
+	if (unlikely((((u64)ti->syscall_nesting |
+		       (u64)(READ_ONCE(ti->syscall_work) &
+			     (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
+		       (u64)tsk->ptrace |
+		       (u64)(read_ti_thread_flags(ti) & EXIT_TO_USER_MODE_WORK) |
+		       wasm_fast_global_state_read())) != 0))
 		return -1;
 
-	t = (struct wasm_cpu_timer *)get_current_wasm_timer();
-	if (unlikely(!t))
-		return -1;
-	count = t->syscall_countdown;
+	count = get_current_syscall_countdown();
 	if (unlikely(count <= 1))
 		return -1;
 
 	summary = (const volatile s64 *)get_current_irq_summary();
-	if (unlikely(summary && *summary != 0))
+	if (unlikely(*summary != 0))
 		return -1;
 
 	if (likely(get_current_leaf0_root_up())) {
 		if (likely(nr == __NR_getppid)) {
-			t->syscall_countdown = count - 1;
+			set_current_syscall_countdown(count - 1);
 			return READ_ONCE(
 				rcu_dereference_raw(tsk->real_parent)->tgid);
 		}
 		if (nr == __NR_getpid) {
-			t->syscall_countdown = count - 1;
+			set_current_syscall_countdown(count - 1);
 			return tsk->tgid;
 		}
 		if (nr == __NR_gettid) {
-			t->syscall_countdown = count - 1;
+			set_current_syscall_countdown(count - 1);
 			return tsk->pid;
 		}
 		return -1;
 	}
-	return wasm_try_fast_leaf0_slow(nr, tsk, t, count);
+	return wasm_try_fast_leaf0_slow(nr, tsk, count);
 }
 
 static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
@@ -476,7 +473,6 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 {
 	struct thread_info *ti;
 	struct pt_regs *regs;
-	struct wasm_cpu_timer *t;
 	unsigned long ti_work;
 	long ret;
 
@@ -496,7 +492,8 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 		     ((READ_ONCE(ti->syscall_work) &
 		       (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
 		      current->ptrace |
-		      atomic_read(&wasm_worker_checkpoint_state)) != 0))
+		      atomic_read(
+			      &wasm_fast_global_state.worker_checkpoint)) != 0))
 		return false;
 
 	regs = current_pt_regs();
@@ -506,16 +503,15 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 	instrumentation_begin();
 	local_irq_enable();
 
-	t = (struct wasm_cpu_timer *)get_current_wasm_timer();
-	if (likely(t)) {
-		u32 count = t->syscall_countdown;
+	{
+		u32 count = get_current_syscall_countdown();
 
 		if (unlikely(count <= 1))
-			wasm_syscall_periodic_work(t);
+			wasm_syscall_periodic_work();
 		else
-			t->syscall_countdown = count - 1;
+			set_current_syscall_countdown(count - 1);
 	}
-	if (unlikely(atomic_read(&wasm_remote_published_count)))
+	if (unlikely(atomic_read(&wasm_fast_global_state.remote_published)))
 		wasm_service_remote_request(current);
 
 	if (nr == __NR_read)
@@ -533,7 +529,7 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 	ti_work = read_thread_flags();
 	if (likely(!(ti_work & EXIT_TO_USER_MODE_WORK) &&
 		   !(READ_ONCE(ti->syscall_work) & SYSCALL_WORK_EXIT) &&
-		   !atomic_read(&wasm_worker_checkpoint_state))) {
+		   !atomic_read(&wasm_fast_global_state.worker_checkpoint))) {
 		instrumentation_end();
 		ti->in_user_context = true;
 		regs->user_mode = 1;
@@ -607,32 +603,31 @@ __attribute__((export_name("vdso_clock_mono_ns_v1"))) noinstr s64
 wasm_vdso_clock_mono_ns(void)
 {
 	struct thread_info *ti;
-	struct wasm_cpu_timer *t;
 	const volatile s64 *summary;
+	u32 count;
 	u64 ns;
 
 	if (!WASM_FAST_SYSCALL_ENABLED)
 		return -1;
 
 	ti = current_thread_info();
-	if (unlikely((ti->syscall_nesting |
-		      (READ_ONCE(ti->syscall_work) &
-		       (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
-		      current->ptrace |
-		      (read_thread_flags() & EXIT_TO_USER_MODE_WORK) |
-		      atomic_read(&wasm_worker_checkpoint_state) |
-		      atomic_read(&wasm_remote_published_count)) != 0))
+	if (unlikely((((u64)ti->syscall_nesting |
+		       (u64)(READ_ONCE(ti->syscall_work) &
+			     (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
+		       (u64)current->ptrace |
+		       (u64)(read_thread_flags() & EXIT_TO_USER_MODE_WORK) |
+		       wasm_fast_global_state_read())) != 0))
 		return -1;
 
-	t = (struct wasm_cpu_timer *)get_current_wasm_timer();
-	if (unlikely(!t || t->syscall_countdown <= 1))
+	count = get_current_syscall_countdown();
+	if (unlikely(count <= 1))
 		return -1;
 
 	summary = (const volatile s64 *)get_current_irq_summary();
-	if (unlikely(summary && *summary != 0))
+	if (unlikely(*summary != 0))
 		return -1;
 
-	t->syscall_countdown--;
+	set_current_syscall_countdown(count - 1);
 	instrumentation_begin();
 	ns = ktime_get_mono_fast_ns();
 	instrumentation_end();

@@ -1,3 +1,4 @@
+#include <asm/globals.h>
 #include <asm/smp.h>
 #include <asm/timex.h>
 #include <asm/wasm_imports.h>
@@ -51,7 +52,7 @@ void wasm_set_timer_deadline(u64 deadline_ns)
 	struct wasm_cpu_timer *t = this_cpu_ptr(&wasm_timer);
 
 	t->deadline_ns = deadline_ns;
-	t->syscall_countdown = 1;
+	set_current_syscall_countdown(1);
 }
 
 u64 wasm_get_timer_deadline(void)
@@ -149,12 +150,12 @@ void wasm_timer_check_syscall(void)
 
 	if (likely(!t->deadline_ns))
 		return;
-	count = t->syscall_countdown;
+	count = get_current_syscall_countdown();
 	if (likely(count > 1)) {
-		t->syscall_countdown = count - 1;
+		set_current_syscall_countdown(count - 1);
 		return;
 	}
-	t->syscall_countdown = WASM_TIMER_SYSCALL_BUDGET;
+	set_current_syscall_countdown(WASM_TIMER_SYSCALL_BUDGET);
 	wasm_timer_check();
 }
 

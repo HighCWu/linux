@@ -16,7 +16,8 @@ __asm__(".globaltype __stack_pointer, " WASM_PTR_TYPE "\n"
 	".globaltype current_irq_summary, " WASM_PTR_TYPE "\n"
 	".globaltype current_wasm_timer, " WASM_PTR_TYPE "\n"
 	".globaltype current_smp_active, i32\n"
-	".globaltype current_leaf0_root_up, i32\n");
+	".globaltype current_leaf0_root_up, i32\n"
+	".globaltype current_syscall_countdown, i32\n");
 
 static inline __attribute__((always_inline)) void set_stack_pointer(void *ptr)
 {
@@ -166,6 +167,23 @@ set_current_leaf0_root_up(int fast)
 {
 	__asm__ volatile("local.get %0\n"
 			 "global.set current_leaf0_root_up" ::"r"(fast));
+}
+
+static inline __attribute__((always_inline)) u32
+get_current_syscall_countdown(void)
+{
+	u32 count;
+	__asm__ volatile("global.get current_syscall_countdown\n"
+			 "local.set %0"
+			 : "=r"(count));
+	return count;
+}
+
+static inline __attribute__((always_inline)) void
+set_current_syscall_countdown(u32 count)
+{
+	__asm__ volatile("local.get %0\n"
+			 "global.set current_syscall_countdown" ::"r"(count));
 }
 
 void set_current_cpu(int cpu);

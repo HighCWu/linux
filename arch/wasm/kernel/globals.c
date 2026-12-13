@@ -36,7 +36,9 @@ __asm__(".globl current_cpu\n"
 	".globl current_smp_active\n"
 	"current_smp_active:\n"
 	".globl current_leaf0_root_up\n"
-	"current_leaf0_root_up:\n");
+	"current_leaf0_root_up:\n"
+	".globl current_syscall_countdown\n"
+	"current_syscall_countdown:\n");
 
 static inline void wasm_update_leaf0_root_up(struct task_struct *task)
 {
