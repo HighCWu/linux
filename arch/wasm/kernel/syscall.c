@@ -379,18 +379,53 @@ static noinline long wasm_syscall_finish_slow(struct pt_regs *regs, long nr,
 	return ret;
 }
 
+static noinline bool wasm_try_fast_leaf0_slow(long nr, struct task_struct *tsk,
+					      struct wasm_cpu_timer *t,
+					      u32 count, long *ret_out)
+{
+	struct pid *pid;
+
+	if (nr != __NR_getppid && nr != __NR_getpid && nr != __NR_gettid)
+		return false;
+
+	t->syscall_countdown = count - 1;
+	instrumentation_begin();
+	pid = tsk->thread_pid;
+	if (likely(pid && pid->level == 0)) {
+		if (nr == __NR_getppid) {
+			rcu_read_lock();
+			*ret_out = READ_ONCE(
+				rcu_dereference(tsk->real_parent)->tgid);
+			rcu_read_unlock();
+		} else if (nr == __NR_getpid) {
+			*ret_out = tsk->tgid;
+		} else {
+			*ret_out = tsk->pid;
+		}
+	} else {
+		if (nr == __NR_getppid) {
+			rcu_read_lock();
+			*ret_out = task_tgid_vnr(rcu_dereference(tsk->real_parent));
+			rcu_read_unlock();
+		} else if (nr == __NR_getpid) {
+			*ret_out = task_tgid_vnr(tsk);
+		} else {
+			*ret_out = task_pid_vnr(tsk);
+		}
+	}
+	instrumentation_end();
+	return true;
+}
+
 static __always_inline bool wasm_try_fast_leaf0(long nr, long *ret_out)
 {
 	struct task_struct *tsk;
 	struct thread_info *ti;
 	struct wasm_cpu_timer *t;
 	const volatile s64 *summary;
-	struct pid *pid;
 	u32 count;
 
 	if (!WASM_FAST_SYSCALL_ENABLED)
-		return false;
-	if (nr != __NR_getppid && nr != __NR_getpid && nr != __NR_gettid)
 		return false;
 
 	tsk = current;
@@ -415,40 +450,26 @@ static __always_inline bool wasm_try_fast_leaf0(long nr, long *ret_out)
 	if (unlikely(summary && *summary != 0))
 		return false;
 
-	t->syscall_countdown = count - 1;
-	instrumentation_begin();
-	pid = tsk->thread_pid;
-	if (likely(pid && pid->level == 0)) {
-		if (nr == __NR_getppid) {
-			if (likely(!get_current_smp_active())) {
-				*ret_out = READ_ONCE(
-					rcu_dereference_raw(tsk->real_parent)
-						->tgid);
-			} else {
-				rcu_read_lock();
-				*ret_out = READ_ONCE(
-					rcu_dereference(tsk->real_parent)
-						->tgid);
-				rcu_read_unlock();
-			}
-		} else if (nr == __NR_getpid) {
+	if (likely(get_current_leaf0_root_up())) {
+		if (likely(nr == __NR_getppid)) {
+			t->syscall_countdown = count - 1;
+			*ret_out = READ_ONCE(
+				rcu_dereference_raw(tsk->real_parent)->tgid);
+			return true;
+		}
+		if (nr == __NR_getpid) {
+			t->syscall_countdown = count - 1;
 			*ret_out = tsk->tgid;
-		} else {
+			return true;
+		}
+		if (nr == __NR_gettid) {
+			t->syscall_countdown = count - 1;
 			*ret_out = tsk->pid;
+			return true;
 		}
-	} else {
-		if (nr == __NR_getppid) {
-			rcu_read_lock();
-			*ret_out = task_tgid_vnr(rcu_dereference(tsk->real_parent));
-			rcu_read_unlock();
-		} else if (nr == __NR_getpid) {
-			*ret_out = task_tgid_vnr(tsk);
-		} else {
-			*ret_out = task_pid_vnr(tsk);
-		}
+		return false;
 	}
-	instrumentation_end();
-	return true;
+	return wasm_try_fast_leaf0_slow(nr, tsk, t, count, ret_out);
 }
 
 static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
@@ -546,7 +567,9 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 {
 	long ret;
 
-	if (wasm_try_fast_leaf0(nr, &ret))
+	if (unlikely(nr == __NR_getppid || nr == __NR_getpid ||
+		     nr == __NR_gettid) &&
+	    wasm_try_fast_leaf0(nr, &ret))
 		return ret;
 	if (wasm_try_fast3(nr, arg0, arg1, arg2, &ret))
 		return ret;
@@ -558,7 +581,7 @@ wasm_syscall_fast0(long nr)
 {
 	long ret;
 
-	if (wasm_try_fast_leaf0(nr, &ret))
+	if (likely(wasm_try_fast_leaf0(nr, &ret)))
 		return ret;
 	return wasm_syscall_slow(nr, 0, 0, 0, 0, 0, 0);
 }

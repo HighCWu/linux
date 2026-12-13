@@ -7,6 +7,8 @@
 #include <asm/percpu.h>
 #include <asm/thread_info.h>
 #include <linux/cache.h>
+#include <linux/pid.h>
+#include <linux/sched.h>
 #include <linux/screen_info.h>
 
 unsigned long init_stack[THREAD_SIZE / sizeof(unsigned long)] = { 0 };
@@ -32,12 +34,23 @@ __asm__(".globl current_cpu\n"
 	".globl current_wasm_timer\n"
 	"current_wasm_timer:\n"
 	".globl current_smp_active\n"
-	"current_smp_active:\n");
+	"current_smp_active:\n"
+	".globl current_leaf0_root_up\n"
+	"current_leaf0_root_up:\n");
+
+static inline void wasm_update_leaf0_root_up(struct task_struct *task)
+{
+	struct pid *pid = task ? task->thread_pid : NULL;
+
+	set_current_leaf0_root_up(!READ_ONCE(wasm_smp_enabled) && pid &&
+				  pid->level == 0);
+}
 
 void wasm_enable_smp(void)
 {
 	WRITE_ONCE(wasm_smp_enabled, 1);
 	set_current_smp_active(1);
+	set_current_leaf0_root_up(0);
 }
 
 void wasm_refresh_cpu_globals(int cpu)
@@ -46,6 +59,7 @@ void wasm_refresh_cpu_globals(int cpu)
 	set_current_irq_summary(wasm_cpu_irq_summary_ptr(cpu));
 	set_current_wasm_timer(wasm_cpu_timer_ptr(cpu));
 	set_current_smp_active(READ_ONCE(wasm_smp_enabled));
+	wasm_update_leaf0_root_up(current_tasks[cpu]);
 }
 
 void wasm_mark_percpu_ready(void)
@@ -67,6 +81,7 @@ void set_current_task(struct task_struct *task)
 	current_tasks[raw_smp_processor_id()] = task;
 	__asm__ volatile("local.get %0\n"
 			 "global.set current_task" ::"r"(task));
+	wasm_update_leaf0_root_up(task);
 }
 
 struct task_struct *get_current_task_on(int cpu)
