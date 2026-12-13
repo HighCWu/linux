@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <asm/smp.h>
 #include <asm/asm.h>
+#include <asm/globals.h>
 #include <asm/irq.h>
 #include <asm/page.h>
 #include <asm/percpu.h>
@@ -15,12 +16,19 @@ struct screen_info screen_info = {};
 
 static bool wasm_percpu_ready;
 
-__asm__("current_cpu:\n"
+__asm__(".globl current_cpu\n"
+	"current_cpu:\n"
+	".globl current_task\n"
 	"current_task:\n"
+	".globl thread_done\n"
 	"thread_done:\n"
+	".globl current_irqflags\n"
 	"current_irqflags:\n"
+	".globl current_percpu_offset\n"
 	"current_percpu_offset:\n"
+	".globl current_irq_summary\n"
 	"current_irq_summary:\n"
+	".globl current_wasm_timer\n"
 	"current_wasm_timer:\n");
 
 void wasm_refresh_cpu_globals(int cpu)
