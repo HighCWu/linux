@@ -15,7 +15,7 @@ struct wasm_fast_global_state {
 
 extern struct wasm_fast_global_state wasm_fast_global_state;
 
-static inline u64 wasm_fast_global_state_read(void)
+static __always_inline u64 wasm_fast_global_state_read(void)
 {
 	return READ_ONCE(*(const u64 *)&wasm_fast_global_state);
 }
