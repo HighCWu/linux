@@ -14,9 +14,12 @@
 #include <linux/seccomp.h>
 #include <linux/syscalls.h>
 #include <linux/string.h>
+#include <linux/time.h>
+#include <linux/timekeeping.h>
 #ifdef CONFIG_WASM_MMAP_COPY_TEST
 #include <linux/slab.h>
 #endif
+#include <asm/globals.h>
 #include <asm/irq.h>
 #include <asm/mmu.h>
 #include <asm/remote_vm.h>
@@ -94,23 +97,30 @@ static noinline void wasm_syscall_periodic_work(struct wasm_cpu_timer *t)
 		wasm_timer_check();
 }
 
-__attribute__((export_name("syscall"))) noinstr long
-wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
-	     unsigned long arg2, unsigned long arg3, unsigned long arg4,
-	     unsigned long arg5)
+#ifdef CONFIG_64BIT
+#define WASM_FAST_CLOCK_GETTIME_NR __NR_clock_gettime
+#else
+#define WASM_FAST_CLOCK_GETTIME_NR __NR_clock_gettime64
+#endif
+
+#define WASM_FAST_SYSCALL_ENABLED                                       \
+	(!IS_ENABLED(CONFIG_CONTEXT_TRACKING_USER) &&                   \
+	 !IS_ENABLED(CONFIG_PROVE_LOCKING) &&                           \
+	 !IS_ENABLED(CONFIG_AUDITSYSCALL) && !IS_ENABLED(CONFIG_RSEQ))
+
+static noinline long wasm_syscall_body(long nr, unsigned long arg0,
+				       unsigned long arg1, unsigned long arg2,
+				       unsigned long arg3, unsigned long arg4,
+				       unsigned long arg5)
 {
 	struct thread_info *ti = current_thread_info();
 	struct pt_regs *regs = current_pt_regs();
-	struct pt_regs saved_outer;
-	bool nested = unlikely(ti->syscall_nesting != 0);
 	bool sp_loaded = false;
 	unsigned long sp = 0;
 	int sp_error = 0;
 	bool first_entry = true;
 	long ret;
 
-	if (nested)
-		saved_outer = *regs;
 	ti->syscall_nesting++;
 
 	for (;;) {
@@ -203,12 +213,259 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 		if (regs->restart_syscall_nr < 0) {
 			ret = regs->syscall_return;
 			ti->syscall_nesting--;
-			if (nested)
-				*regs = saved_outer;
 			return ret;
 		}
 		nr = regs->restart_syscall_nr;
 	}
+}
+
+static noinline long wasm_syscall_nested(long nr, unsigned long arg0,
+					 unsigned long arg1, unsigned long arg2,
+					 unsigned long arg3, unsigned long arg4,
+					 unsigned long arg5)
+{
+	struct pt_regs *regs = current_pt_regs();
+	struct pt_regs saved_outer = *regs;
+	long ret = wasm_syscall_body(nr, arg0, arg1, arg2, arg3, arg4, arg5);
+
+	*regs = saved_outer;
+	return ret;
+}
+
+static noinline long wasm_fast_clock_gettime(clockid_t clkid,
+					     struct __kernel_timespec __user *tp)
+{
+	struct timespec64 ts;
+
+	switch (clkid) {
+	case CLOCK_MONOTONIC:
+		ktime_get_ts64(&ts);
+		break;
+	case CLOCK_REALTIME:
+		ktime_get_real_ts64(&ts);
+		break;
+	case CLOCK_BOOTTIME:
+		ktime_get_boottime_ts64(&ts);
+		break;
+	case CLOCK_MONOTONIC_COARSE:
+		ktime_get_coarse_ts64(&ts);
+		break;
+	case CLOCK_REALTIME_COARSE:
+		ktime_get_coarse_real_ts64(&ts);
+		break;
+	default:
+		return -EINVAL;
+	}
+	return put_timespec64(&ts, tp) ? -EFAULT : 0;
+}
+
+static noinline long wasm_syscall_finish_slow(struct pt_regs *regs, long nr,
+					      unsigned long arg0,
+					      unsigned long arg1,
+					      unsigned long arg2, long ret)
+{
+	struct thread_info *ti = current_thread_info();
+	unsigned long sp = 0;
+
+	regs->user_sp = 0;
+	regs->syscall_nr = nr;
+	regs->syscall_args[0] = arg0;
+	regs->syscall_args[1] = arg1;
+	regs->syscall_args[2] = arg2;
+	regs->syscall_args[3] = 0;
+	regs->syscall_args[4] = 0;
+	regs->syscall_args[5] = 0;
+	regs->syscall_return = ret;
+	regs->restart_syscall_nr = -1;
+
+	local_irq_enable();
+	if (unlikely(current->ptrace ||
+		     (READ_ONCE(ti->syscall_work) & SYSCALL_WORK_EXIT))) {
+		(void)wasm_user_signal_v1_stack_pointer(&sp);
+		regs->user_sp = sp;
+	}
+
+	instrumentation_end();
+	syscall_exit_to_user_mode(regs);
+	regs->user_mode = 1;
+
+	if (unlikely(regs->restart_syscall_nr >= 0)) {
+		ti->syscall_nesting--;
+		return wasm_syscall_body(regs->restart_syscall_nr,
+					 regs->syscall_args[0],
+					 regs->syscall_args[1],
+					 regs->syscall_args[2],
+					 regs->syscall_args[3],
+					 regs->syscall_args[4],
+					 regs->syscall_args[5]);
+	}
+	ret = regs->syscall_return;
+	ti->syscall_nesting--;
+	return ret;
+}
+
+static __always_inline bool wasm_try_fast_leaf0(long nr, long *ret_out)
+{
+	struct thread_info *ti;
+	struct wasm_cpu_timer *t;
+	struct mm_struct *mm;
+	const volatile s64 *summary;
+
+	if (!WASM_FAST_SYSCALL_ENABLED)
+		return false;
+	if (nr != __NR_getppid && nr != __NR_getpid && nr != __NR_gettid)
+		return false;
+
+	ti = current_thread_info();
+	if (unlikely(ti->syscall_nesting != 0 ||
+		     ((READ_ONCE(ti->syscall_work) &
+		       (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
+		      current->ptrace |
+		      (read_thread_flags() & EXIT_TO_USER_MODE_WORK) |
+		      atomic_read(&wasm_worker_checkpoint_state)) != 0))
+		return false;
+
+	t = (struct wasm_cpu_timer *)get_current_wasm_timer();
+	if (unlikely(!t || t->syscall_countdown <= 1))
+		return false;
+
+	mm = READ_ONCE(current->mm);
+	if (unlikely(mm && atomic_read(&mm->context.remote.state) ==
+				   WASM_REMOTE_PUBLISHED))
+		return false;
+
+	summary = (const volatile s64 *)get_current_irq_summary();
+	if (unlikely(summary && *summary != 0))
+		return false;
+
+	t->syscall_countdown--;
+	instrumentation_begin();
+	if (nr == __NR_getppid) {
+		rcu_read_lock();
+		*ret_out = task_tgid_vnr(rcu_dereference(current->real_parent));
+		rcu_read_unlock();
+	} else if (nr == __NR_getpid) {
+		*ret_out = task_tgid_vnr(current);
+	} else {
+		*ret_out = task_pid_vnr(current);
+	}
+	instrumentation_end();
+	return true;
+}
+
+static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
+					   unsigned long arg1,
+					   unsigned long arg2, long *ret_out)
+{
+	struct thread_info *ti;
+	struct pt_regs *regs;
+	struct wasm_cpu_timer *t;
+	struct mm_struct *mm;
+	unsigned long ti_work;
+	long ret;
+
+	if (!WASM_FAST_SYSCALL_ENABLED)
+		return false;
+	if (nr != __NR_read && nr != __NR_write &&
+	    nr != WASM_FAST_CLOCK_GETTIME_NR)
+		return false;
+	if (nr == WASM_FAST_CLOCK_GETTIME_NR &&
+	    arg0 != CLOCK_MONOTONIC && arg0 != CLOCK_REALTIME &&
+	    arg0 != CLOCK_BOOTTIME && arg0 != CLOCK_MONOTONIC_COARSE &&
+	    arg0 != CLOCK_REALTIME_COARSE)
+		return false;
+
+	ti = current_thread_info();
+	if (unlikely(ti->syscall_nesting != 0 ||
+		     ((READ_ONCE(ti->syscall_work) &
+		       (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
+		      current->ptrace) != 0))
+		return false;
+
+	regs = current_pt_regs();
+	ti->syscall_nesting = 1;
+	ti->in_user_context = false;
+	regs->user_mode = 0;
+	instrumentation_begin();
+	local_irq_enable();
+
+	t = (struct wasm_cpu_timer *)get_current_wasm_timer();
+	if (likely(t)) {
+		u32 count = t->syscall_countdown;
+
+		if (unlikely(count <= 1))
+			wasm_syscall_periodic_work(t);
+		else
+			t->syscall_countdown = count - 1;
+	}
+	mm = READ_ONCE(current->mm);
+	if (unlikely(mm && atomic_read(&mm->context.remote.state) ==
+				   WASM_REMOTE_PUBLISHED))
+		wasm_service_remote_request(current);
+
+	if (nr == __NR_read)
+		ret = ksys_read((unsigned int)arg0, (char __user *)arg1,
+				(size_t)arg2);
+	else if (nr == __NR_write)
+		ret = ksys_write((unsigned int)arg0, (const char __user *)arg1,
+				 (size_t)arg2);
+	else
+		ret = wasm_fast_clock_gettime(
+			(clockid_t)arg0,
+			(struct __kernel_timespec __user *)arg1);
+
+	raw_local_irq_disable();
+	ti_work = read_thread_flags();
+	if (likely(!(ti_work & EXIT_TO_USER_MODE_WORK) &&
+		   !(READ_ONCE(ti->syscall_work) & SYSCALL_WORK_EXIT) &&
+		   !atomic_read(&wasm_worker_checkpoint_state))) {
+		instrumentation_end();
+		ti->in_user_context = true;
+		regs->user_mode = 1;
+		ti->syscall_nesting = 0;
+		*ret_out = ret;
+		return true;
+	}
+	*ret_out = wasm_syscall_finish_slow(regs, nr, arg0, arg1, arg2, ret);
+	return true;
+}
+
+__attribute__((export_name("syscall"))) noinstr long
+wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
+	     unsigned long arg2, unsigned long arg3, unsigned long arg4,
+	     unsigned long arg5)
+{
+	long ret;
+
+	if (wasm_try_fast_leaf0(nr, &ret))
+		return ret;
+	if (wasm_try_fast3(nr, arg0, arg1, arg2, &ret))
+		return ret;
+	if (unlikely(current_thread_info()->syscall_nesting != 0))
+		return wasm_syscall_nested(nr, arg0, arg1, arg2, arg3, arg4,
+					   arg5);
+	return wasm_syscall_body(nr, arg0, arg1, arg2, arg3, arg4, arg5);
+}
+
+__attribute__((export_name("syscall_fast0_v1"))) noinstr long
+wasm_syscall_fast0(long nr)
+{
+	long ret;
+
+	if (wasm_try_fast_leaf0(nr, &ret))
+		return ret;
+	return wasm_syscall(nr, 0, 0, 0, 0, 0, 0);
+}
+
+__attribute__((export_name("syscall_fast3_v1"))) noinstr long
+wasm_syscall_fast3(long nr, unsigned long arg0, unsigned long arg1,
+		   unsigned long arg2)
+{
+	long ret;
+
+	if (wasm_try_fast3(nr, arg0, arg1, arg2, &ret))
+		return ret;
+	return wasm_syscall(nr, arg0, arg1, arg2, 0, 0, 0);
 }
 
 /* Private compiler/Worker execution boundary, not a Linux syscall. The host

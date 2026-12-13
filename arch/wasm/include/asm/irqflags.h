@@ -35,12 +35,10 @@ static inline __attribute__((always_inline)) void
 arch_local_irq_restore(unsigned long flags)
 {
 	if (flags == ARCH_IRQ_ENABLED) {
-		const s64 *summary = (const s64 *)get_current_irq_summary();
+		const volatile s64 *summary =
+			(const volatile s64 *)get_current_irq_summary();
 
-		if (__builtin_expect(
-			    summary &&
-				    __atomic_load_n(summary, __ATOMIC_SEQ_CST) != 0,
-			    0))
+		if (__builtin_expect(summary && *summary != 0, 0))
 			wasm_run_pending_irqs();
 	}
 	set_current_irqflags((u32)flags);

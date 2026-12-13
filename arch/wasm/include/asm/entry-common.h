@@ -18,6 +18,9 @@ static inline void arch_exit_to_user_mode_work(struct pt_regs *regs,
 static inline void arch_exit_to_user_mode_prepare(struct pt_regs *regs,
 						  unsigned long ti_work)
 {
+	if (likely(!(ti_work & _TIF_WASM_WORKER_BARRIER) &&
+		   !atomic_read(&wasm_worker_checkpoint_state)))
+		return;
 	wasm_worker_prepare_user_return(regs);
 }
 

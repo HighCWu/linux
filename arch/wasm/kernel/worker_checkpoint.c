@@ -44,7 +44,7 @@ void wasm_worker_checkpoint_wait(void)
 
 /* Bit 0 = 1 until a host calls worker_checkpoint_hint_v1(0) to opt into
  * active-membership tracking; bits 1..31 count active dynamic Workers. */
-static atomic_t wasm_worker_checkpoint_state = ATOMIC_INIT(1);
+atomic_t wasm_worker_checkpoint_state = ATOMIC_INIT(1);
 
 __attribute__((export_name("worker_checkpoint_hint_v1"))) void
 wasm_worker_checkpoint_hint_v1(int delta)
