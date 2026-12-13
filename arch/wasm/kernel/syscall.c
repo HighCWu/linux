@@ -381,30 +381,37 @@ static noinline long wasm_syscall_finish_slow(struct pt_regs *regs, long nr,
 
 static __always_inline bool wasm_try_fast_leaf0(long nr, long *ret_out)
 {
+	struct task_struct *tsk;
 	struct thread_info *ti;
 	struct wasm_cpu_timer *t;
 	struct mm_struct *mm;
 	const volatile s64 *summary;
+	struct pid *pid;
+	u32 count;
 
 	if (!WASM_FAST_SYSCALL_ENABLED)
 		return false;
 	if (nr != __NR_getppid && nr != __NR_getpid && nr != __NR_gettid)
 		return false;
 
-	ti = current_thread_info();
+	tsk = current;
+	ti = task_thread_info(tsk);
 	if (unlikely(ti->syscall_nesting != 0 ||
 		     ((READ_ONCE(ti->syscall_work) &
 		       (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
-		      current->ptrace |
-		      (read_thread_flags() & EXIT_TO_USER_MODE_WORK) |
+		      tsk->ptrace |
+		      (read_ti_thread_flags(ti) & EXIT_TO_USER_MODE_WORK) |
 		      atomic_read(&wasm_worker_checkpoint_state)) != 0))
 		return false;
 
 	t = (struct wasm_cpu_timer *)get_current_wasm_timer();
-	if (unlikely(!t || t->syscall_countdown <= 1))
+	if (unlikely(!t))
+		return false;
+	count = t->syscall_countdown;
+	if (unlikely(count <= 1))
 		return false;
 
-	mm = READ_ONCE(current->mm);
+	mm = READ_ONCE(tsk->mm);
 	if (unlikely(mm && atomic_read(&mm->context.remote.state) ==
 				   WASM_REMOTE_PUBLISHED))
 		return false;
@@ -413,27 +420,36 @@ static __always_inline bool wasm_try_fast_leaf0(long nr, long *ret_out)
 	if (unlikely(summary && *summary != 0))
 		return false;
 
-	t->syscall_countdown--;
+	t->syscall_countdown = count - 1;
 	instrumentation_begin();
-	if (likely(task_is_in_init_pid_ns(current))) {
+	pid = task_pid(tsk);
+	if (likely(pid && pid->level == 0)) {
 		if (nr == __NR_getppid) {
-			rcu_read_lock();
-			*ret_out = READ_ONCE(rcu_dereference(current->real_parent)->tgid);
-			rcu_read_unlock();
+			if (likely(!get_current_smp_active())) {
+				*ret_out = READ_ONCE(
+					rcu_dereference_raw(tsk->real_parent)
+						->tgid);
+			} else {
+				rcu_read_lock();
+				*ret_out = READ_ONCE(
+					rcu_dereference(tsk->real_parent)
+						->tgid);
+				rcu_read_unlock();
+			}
 		} else if (nr == __NR_getpid) {
-			*ret_out = current->tgid;
+			*ret_out = tsk->tgid;
 		} else {
-			*ret_out = current->pid;
+			*ret_out = tsk->pid;
 		}
 	} else {
 		if (nr == __NR_getppid) {
 			rcu_read_lock();
-			*ret_out = task_tgid_vnr(rcu_dereference(current->real_parent));
+			*ret_out = task_tgid_vnr(rcu_dereference(tsk->real_parent));
 			rcu_read_unlock();
 		} else if (nr == __NR_getpid) {
-			*ret_out = task_tgid_vnr(current);
+			*ret_out = task_tgid_vnr(tsk);
 		} else {
-			*ret_out = task_pid_vnr(current);
+			*ret_out = task_pid_vnr(tsk);
 		}
 	}
 	instrumentation_end();
