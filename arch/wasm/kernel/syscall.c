@@ -379,7 +379,8 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 	if (unlikely(ti->syscall_nesting != 0 ||
 		     ((READ_ONCE(ti->syscall_work) &
 		       (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
-		      current->ptrace) != 0))
+		      current->ptrace |
+		      atomic_read(&wasm_worker_checkpoint_state)) != 0))
 		return false;
 
 	regs = current_pt_regs();
@@ -430,21 +431,33 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 	return true;
 }
 
+static __always_inline long wasm_syscall_slow(long nr, unsigned long arg0,
+					      unsigned long arg1,
+					      unsigned long arg2,
+					      unsigned long arg3,
+					      unsigned long arg4,
+					      unsigned long arg5)
+{
+	if (unlikely(current_thread_info()->syscall_nesting != 0))
+		return wasm_syscall_nested(nr, arg0, arg1, arg2, arg3, arg4,
+					   arg5);
+	return wasm_syscall_body(nr, arg0, arg1, arg2, arg3, arg4, arg5);
+}
+
 __attribute__((export_name("syscall"))) noinstr long
 wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 	     unsigned long arg2, unsigned long arg3, unsigned long arg4,
 	     unsigned long arg5)
 {
-	long ret;
+	if (likely(!atomic_read(&wasm_worker_checkpoint_state))) {
+		long ret;
 
-	if (wasm_try_fast_leaf0(nr, &ret))
-		return ret;
-	if (wasm_try_fast3(nr, arg0, arg1, arg2, &ret))
-		return ret;
-	if (unlikely(current_thread_info()->syscall_nesting != 0))
-		return wasm_syscall_nested(nr, arg0, arg1, arg2, arg3, arg4,
-					   arg5);
-	return wasm_syscall_body(nr, arg0, arg1, arg2, arg3, arg4, arg5);
+		if (wasm_try_fast_leaf0(nr, &ret))
+			return ret;
+		if (wasm_try_fast3(nr, arg0, arg1, arg2, &ret))
+			return ret;
+	}
+	return wasm_syscall_slow(nr, arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 __attribute__((export_name("syscall_fast0_v1"))) noinstr long
@@ -454,7 +467,7 @@ wasm_syscall_fast0(long nr)
 
 	if (wasm_try_fast_leaf0(nr, &ret))
 		return ret;
-	return wasm_syscall(nr, 0, 0, 0, 0, 0, 0);
+	return wasm_syscall_slow(nr, 0, 0, 0, 0, 0, 0);
 }
 
 __attribute__((export_name("syscall_fast3_v1"))) noinstr long
@@ -465,7 +478,7 @@ wasm_syscall_fast3(long nr, unsigned long arg0, unsigned long arg1,
 
 	if (wasm_try_fast3(nr, arg0, arg1, arg2, &ret))
 		return ret;
-	return wasm_syscall(nr, arg0, arg1, arg2, 0, 0, 0);
+	return wasm_syscall_slow(nr, arg0, arg1, arg2, 0, 0, 0);
 }
 
 /* Private compiler/Worker execution boundary, not a Linux syscall. The host
