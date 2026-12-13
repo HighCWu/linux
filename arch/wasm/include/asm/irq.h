@@ -8,7 +8,7 @@
 #define FIRST_EXT_IRQ 3
 #define NR_IRQS 256
 
-#define WASM_TIMER_SYSCALL_BUDGET 1024U
+#define WASM_TIMER_SYSCALL_BUDGET 4096U
 
 struct wasm_cpu_timer {
 	u64 deadline_ns;

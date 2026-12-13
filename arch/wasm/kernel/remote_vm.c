@@ -20,6 +20,8 @@
 #define WASM_REMOTE_WAIT_CHUNK_NS	NSEC_PER_SEC
 #define WASM_REMOTE_WAIT_TIMEOUT_NS	(5ULL * NSEC_PER_SEC)
 
+atomic_t wasm_remote_published_count = ATOMIC_INIT(0);
+
 struct wasm_dynamic_file;
 static void release_dynamic_file_list(struct wasm_dynamic_file *pin);
 
@@ -119,6 +121,7 @@ void wasm_service_remote_request(struct task_struct *task)
 				   WASM_REMOTE_CLAIMED) !=
 	    WASM_REMOTE_PUBLISHED)
 		return;
+	atomic_dec(&wasm_remote_published_count);
 
 	request = READ_ONCE(slot->request);
 	BUG_ON(!request || request->mm != mm);
@@ -176,6 +179,7 @@ static bool wasm_cancel_remote_request(struct wasm_remote_slot *slot)
 	if (atomic_cmpxchg(&slot->state, WASM_REMOTE_PUBLISHED,
 			   WASM_REMOTE_IDLE) != WASM_REMOTE_PUBLISHED)
 		return false;
+	atomic_dec(&wasm_remote_published_count);
 
 	/*
 	 * No service worker may load the pointer without first winning the
@@ -230,6 +234,8 @@ int wasm_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf,
 		goto out;
 	}
 	WRITE_ONCE(slot->request, &request);
+	atomic_inc(&wasm_remote_published_count);
+	smp_mb__after_atomic();
 	atomic_set_release(&slot->state, WASM_REMOTE_PUBLISHED);
 	deadline = wasm_kernel_get_now_nsec() + WASM_REMOTE_WAIT_TIMEOUT_NS;
 

@@ -384,7 +384,6 @@ static __always_inline bool wasm_try_fast_leaf0(long nr, long *ret_out)
 	struct task_struct *tsk;
 	struct thread_info *ti;
 	struct wasm_cpu_timer *t;
-	struct mm_struct *mm;
 	const volatile s64 *summary;
 	struct pid *pid;
 	u32 count;
@@ -396,12 +395,13 @@ static __always_inline bool wasm_try_fast_leaf0(long nr, long *ret_out)
 
 	tsk = current;
 	ti = task_thread_info(tsk);
-	if (unlikely(ti->syscall_nesting != 0 ||
-		     ((READ_ONCE(ti->syscall_work) &
+	if (unlikely((ti->syscall_nesting |
+		      (READ_ONCE(ti->syscall_work) &
 		       (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
 		      tsk->ptrace |
 		      (read_ti_thread_flags(ti) & EXIT_TO_USER_MODE_WORK) |
-		      atomic_read(&wasm_worker_checkpoint_state)) != 0))
+		      atomic_read(&wasm_worker_checkpoint_state) |
+		      atomic_read(&wasm_remote_published_count)) != 0))
 		return false;
 
 	t = (struct wasm_cpu_timer *)get_current_wasm_timer();
@@ -409,11 +409,6 @@ static __always_inline bool wasm_try_fast_leaf0(long nr, long *ret_out)
 		return false;
 	count = t->syscall_countdown;
 	if (unlikely(count <= 1))
-		return false;
-
-	mm = READ_ONCE(tsk->mm);
-	if (unlikely(mm && atomic_read(&mm->context.remote.state) ==
-				   WASM_REMOTE_PUBLISHED))
 		return false;
 
 	summary = (const volatile s64 *)get_current_irq_summary();
@@ -463,7 +458,6 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 	struct thread_info *ti;
 	struct pt_regs *regs;
 	struct wasm_cpu_timer *t;
-	struct mm_struct *mm;
 	unsigned long ti_work;
 	long ret;
 
@@ -502,9 +496,7 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 		else
 			t->syscall_countdown = count - 1;
 	}
-	mm = READ_ONCE(current->mm);
-	if (unlikely(mm && atomic_read(&mm->context.remote.state) ==
-				   WASM_REMOTE_PUBLISHED))
+	if (unlikely(atomic_read(&wasm_remote_published_count)))
 		wasm_service_remote_request(current);
 
 	if (nr == __NR_read)
@@ -552,14 +544,12 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 	     unsigned long arg2, unsigned long arg3, unsigned long arg4,
 	     unsigned long arg5)
 {
-	if (likely(!atomic_read(&wasm_worker_checkpoint_state))) {
-		long ret;
+	long ret;
 
-		if (wasm_try_fast_leaf0(nr, &ret))
-			return ret;
-		if (wasm_try_fast3(nr, arg0, arg1, arg2, &ret))
-			return ret;
-	}
+	if (wasm_try_fast_leaf0(nr, &ret))
+		return ret;
+	if (wasm_try_fast3(nr, arg0, arg1, arg2, &ret))
+		return ret;
 	return wasm_syscall_slow(nr, arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
@@ -599,7 +589,6 @@ wasm_vdso_clock_mono_ns(void)
 {
 	struct thread_info *ti;
 	struct wasm_cpu_timer *t;
-	struct mm_struct *mm;
 	const volatile s64 *summary;
 	u64 ns;
 
@@ -607,21 +596,17 @@ wasm_vdso_clock_mono_ns(void)
 		return -1;
 
 	ti = current_thread_info();
-	if (unlikely(ti->syscall_nesting != 0 ||
-		     ((READ_ONCE(ti->syscall_work) &
+	if (unlikely((ti->syscall_nesting |
+		      (READ_ONCE(ti->syscall_work) &
 		       (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
 		      current->ptrace |
 		      (read_thread_flags() & EXIT_TO_USER_MODE_WORK) |
-		      atomic_read(&wasm_worker_checkpoint_state)) != 0))
+		      atomic_read(&wasm_worker_checkpoint_state) |
+		      atomic_read(&wasm_remote_published_count)) != 0))
 		return -1;
 
 	t = (struct wasm_cpu_timer *)get_current_wasm_timer();
 	if (unlikely(!t || t->syscall_countdown <= 1))
-		return -1;
-
-	mm = READ_ONCE(current->mm);
-	if (unlikely(mm && atomic_read(&mm->context.remote.state) ==
-				   WASM_REMOTE_PUBLISHED))
 		return -1;
 
 	summary = (const volatile s64 *)get_current_irq_summary();

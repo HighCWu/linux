@@ -28,6 +28,8 @@ struct wasm_remote_slot {
 	bool accepting;
 };
 
+extern atomic_t wasm_remote_published_count;
+
 typedef struct {
 	unsigned long end_brk;
 
