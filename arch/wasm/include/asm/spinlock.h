@@ -6,6 +6,7 @@
 #include <linux/types.h>
 
 #include <asm/barrier.h>
+#include <asm/globals.h>
 
 static __always_inline u32 wasm_lock_load(const u32 *word)
 {
@@ -43,34 +44,66 @@ static __always_inline int arch_spin_is_contended(arch_spinlock_t *lock)
 
 static __always_inline void arch_spin_lock(arch_spinlock_t *lock)
 {
-	u32 ticket = __atomic_fetch_add(&lock->next, 1, __ATOMIC_SEQ_CST);
-	u32 owner;
+	if (likely(!get_current_smp_active())) {
+		lock->next++;
+		barrier();
+		return;
+	}
+	{
+		u32 ticket = __atomic_fetch_add(&lock->next, 1,
+						__ATOMIC_SEQ_CST);
+		u32 owner;
 
-	while ((owner = wasm_lock_load(&lock->owner)) != ticket)
-		wasm_lock_wait(&lock->owner, owner);
+		while ((owner = wasm_lock_load(&lock->owner)) != ticket)
+			wasm_lock_wait(&lock->owner, owner);
+	}
 }
 
 static __always_inline int arch_spin_trylock(arch_spinlock_t *lock)
 {
-	u32 owner = wasm_lock_load(&lock->owner);
-	u32 next = wasm_lock_load(&lock->next);
+	if (likely(!get_current_smp_active())) {
+		if (lock->owner != lock->next)
+			return 0;
+		lock->next++;
+		barrier();
+		return 1;
+	}
+	{
+		u32 owner = wasm_lock_load(&lock->owner);
+		u32 next = wasm_lock_load(&lock->next);
 
-	if (owner != next)
-		return 0;
+		if (owner != next)
+			return 0;
 
-	return __atomic_compare_exchange_n(&lock->next, &next, next + 1,
-					   false, __ATOMIC_SEQ_CST,
-					   __ATOMIC_SEQ_CST);
+		return __atomic_compare_exchange_n(&lock->next, &next, next + 1,
+						   false, __ATOMIC_SEQ_CST,
+						   __ATOMIC_SEQ_CST);
+	}
 }
 
 static __always_inline void arch_spin_unlock(arch_spinlock_t *lock)
 {
-	__atomic_fetch_add(&lock->owner, 1, __ATOMIC_SEQ_CST);
-	wasm_lock_wake_all(&lock->owner);
+	if (likely(!get_current_smp_active())) {
+		barrier();
+		lock->owner++;
+		return;
+	}
+	{
+		u32 owner = __atomic_add_fetch(&lock->owner, 1,
+					       __ATOMIC_SEQ_CST);
+
+		if (unlikely(owner != wasm_lock_load(&lock->next)))
+			wasm_lock_wake_all(&lock->owner);
+	}
 }
 
 static __always_inline void arch_read_lock(arch_rwlock_t *lock)
 {
+	if (likely(!get_current_smp_active())) {
+		lock->readers++;
+		barrier();
+		return;
+	}
 	for (;;) {
 		u32 owner = wasm_lock_load(&lock->writer_owner);
 
@@ -92,6 +125,13 @@ static __always_inline void arch_read_lock(arch_rwlock_t *lock)
 
 static __always_inline int arch_read_trylock(arch_rwlock_t *lock)
 {
+	if (likely(!get_current_smp_active())) {
+		if (lock->writer_owner != lock->writer_next)
+			return 0;
+		lock->readers++;
+		barrier();
+		return 1;
+	}
 	if (wasm_lock_load(&lock->writer_owner) !=
 	    wasm_lock_load(&lock->writer_next))
 		return 0;
@@ -108,48 +148,80 @@ static __always_inline int arch_read_trylock(arch_rwlock_t *lock)
 
 static __always_inline void arch_read_unlock(arch_rwlock_t *lock)
 {
+	if (likely(!get_current_smp_active())) {
+		barrier();
+		lock->readers--;
+		return;
+	}
 	if (__atomic_fetch_sub(&lock->readers, 1, __ATOMIC_SEQ_CST) == 1)
 		wasm_lock_wake_all(&lock->readers);
 }
 
 static __always_inline void arch_write_lock(arch_rwlock_t *lock)
 {
-	u32 ticket = __atomic_fetch_add(&lock->writer_next, 1,
-					__ATOMIC_SEQ_CST);
-	u32 value;
+	if (likely(!get_current_smp_active())) {
+		lock->writer_next++;
+		barrier();
+		return;
+	}
+	{
+		u32 ticket = __atomic_fetch_add(&lock->writer_next, 1,
+						__ATOMIC_SEQ_CST);
+		u32 value;
 
-	while ((value = wasm_lock_load(&lock->writer_owner)) != ticket)
-		wasm_lock_wait(&lock->writer_owner, value);
+		while ((value = wasm_lock_load(&lock->writer_owner)) != ticket)
+			wasm_lock_wait(&lock->writer_owner, value);
 
-	while ((value = wasm_lock_load(&lock->readers)) != 0)
-		wasm_lock_wait(&lock->readers, value);
+		while ((value = wasm_lock_load(&lock->readers)) != 0)
+			wasm_lock_wait(&lock->readers, value);
+	}
 }
 
 static __always_inline int arch_write_trylock(arch_rwlock_t *lock)
 {
-	u32 owner = wasm_lock_load(&lock->writer_owner);
-	u32 next = wasm_lock_load(&lock->writer_next);
-
-	if (owner != next)
-		return 0;
-
-	if (!__atomic_compare_exchange_n(&lock->writer_next, &next, next + 1,
-					 false, __ATOMIC_SEQ_CST,
-					 __ATOMIC_SEQ_CST))
-		return 0;
-
-	if (wasm_lock_load(&lock->readers) == 0)
+	if (likely(!get_current_smp_active())) {
+		if (lock->writer_owner != lock->writer_next || lock->readers)
+			return 0;
+		lock->writer_next++;
+		barrier();
 		return 1;
+	}
+	{
+		u32 owner = wasm_lock_load(&lock->writer_owner);
+		u32 next = wasm_lock_load(&lock->writer_next);
 
-	__atomic_fetch_add(&lock->writer_owner, 1, __ATOMIC_SEQ_CST);
-	wasm_lock_wake_all(&lock->writer_owner);
-	return 0;
+		if (owner != next)
+			return 0;
+
+		if (!__atomic_compare_exchange_n(&lock->writer_next, &next,
+						 next + 1, false,
+						 __ATOMIC_SEQ_CST,
+						 __ATOMIC_SEQ_CST))
+			return 0;
+
+		if (wasm_lock_load(&lock->readers) == 0)
+			return 1;
+
+		__atomic_fetch_add(&lock->writer_owner, 1, __ATOMIC_SEQ_CST);
+		wasm_lock_wake_all(&lock->writer_owner);
+		return 0;
+	}
 }
 
 static __always_inline void arch_write_unlock(arch_rwlock_t *lock)
 {
-	__atomic_fetch_add(&lock->writer_owner, 1, __ATOMIC_SEQ_CST);
-	wasm_lock_wake_all(&lock->writer_owner);
+	if (likely(!get_current_smp_active())) {
+		barrier();
+		lock->writer_owner++;
+		return;
+	}
+	{
+		u32 owner = __atomic_add_fetch(&lock->writer_owner, 1,
+					       __ATOMIC_SEQ_CST);
+
+		if (unlikely(owner != wasm_lock_load(&lock->writer_next)))
+			wasm_lock_wake_all(&lock->writer_owner);
+	}
 }
 
 static __always_inline int arch_rwlock_is_contended(arch_rwlock_t *lock)

@@ -14,7 +14,8 @@ __asm__(".globaltype __stack_pointer, " WASM_PTR_TYPE "\n"
 	".globaltype current_irqflags, i32\n"
 	".globaltype current_percpu_offset, " WASM_PTR_TYPE "\n"
 	".globaltype current_irq_summary, " WASM_PTR_TYPE "\n"
-	".globaltype current_wasm_timer, " WASM_PTR_TYPE "\n");
+	".globaltype current_wasm_timer, " WASM_PTR_TYPE "\n"
+	".globaltype current_smp_active, i32\n");
 
 static inline __attribute__((always_inline)) void set_stack_pointer(void *ptr)
 {
@@ -134,11 +135,28 @@ static inline __attribute__((always_inline)) int wasm_get_thread_done(void)
 	return done;
 }
 
+static inline __attribute__((always_inline)) int get_current_smp_active(void)
+{
+	int active;
+	__asm__ volatile("global.get current_smp_active\n"
+			 "local.set %0"
+			 : "=r"(active));
+	return active;
+}
+
+static inline __attribute__((always_inline)) void
+set_current_smp_active(int active)
+{
+	__asm__ volatile("local.get %0\n"
+			 "global.set current_smp_active" ::"r"(active));
+}
+
 void set_current_cpu(int cpu);
 void set_current_task(struct task_struct *task);
 struct task_struct *get_current_task_on(int cpu);
 void wasm_refresh_cpu_globals(int cpu);
 void wasm_mark_percpu_ready(void);
+void wasm_enable_smp(void);
 
 #endif /* !__ASSEMBLER__ */
 

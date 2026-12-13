@@ -15,6 +15,7 @@ struct task_struct *current_tasks[NR_CPUS] = { 0 };
 struct screen_info screen_info = {};
 
 static bool wasm_percpu_ready;
+static int wasm_smp_enabled;
 
 __asm__(".globl current_cpu\n"
 	"current_cpu:\n"
@@ -29,13 +30,22 @@ __asm__(".globl current_cpu\n"
 	".globl current_irq_summary\n"
 	"current_irq_summary:\n"
 	".globl current_wasm_timer\n"
-	"current_wasm_timer:\n");
+	"current_wasm_timer:\n"
+	".globl current_smp_active\n"
+	"current_smp_active:\n");
+
+void wasm_enable_smp(void)
+{
+	WRITE_ONCE(wasm_smp_enabled, 1);
+	set_current_smp_active(1);
+}
 
 void wasm_refresh_cpu_globals(int cpu)
 {
 	set_current_percpu_offset(__per_cpu_offset[cpu]);
 	set_current_irq_summary(wasm_cpu_irq_summary_ptr(cpu));
 	set_current_wasm_timer(wasm_cpu_timer_ptr(cpu));
+	set_current_smp_active(READ_ONCE(wasm_smp_enabled));
 }
 
 void wasm_mark_percpu_ready(void)
