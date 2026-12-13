@@ -1,6 +1,12 @@
 #ifndef _WASM_BARRIER_H
 #define _WASM_BARRIER_H
 
+#ifndef __ASSEMBLY__
+
+#include <linux/compiler.h>
+#include <asm/rwonce.h>
+#include <asm/globals.h>
+
 #define __smp_mb() __atomic_thread_fence(__ATOMIC_SEQ_CST)
 #define __smp_rmb() __atomic_thread_fence(__ATOMIC_ACQ_REL)
 #define __smp_wmb() __atomic_thread_fence(__ATOMIC_ACQ_REL)
@@ -26,6 +32,78 @@ do {									\
 	__value = __atomic_load_n(__wasm_atomic_ptr(p), __ATOMIC_ACQUIRE);\
 	(typeof(*(p)))__value;						\
 })
+
+#ifdef CONFIG_SMP
+
+#define smp_mb()							\
+do {									\
+	if (__builtin_expect(!get_current_smp_active(), 1))		\
+		barrier();						\
+	else								\
+		__smp_mb();						\
+} while (0)
+
+#define smp_rmb()							\
+do {									\
+	if (__builtin_expect(!get_current_smp_active(), 1))		\
+		barrier();						\
+	else								\
+		__smp_rmb();						\
+} while (0)
+
+#define smp_wmb()							\
+do {									\
+	if (__builtin_expect(!get_current_smp_active(), 1))		\
+		barrier();						\
+	else								\
+		__smp_wmb();						\
+} while (0)
+
+#define smp_mb__before_atomic()						\
+do {									\
+	if (__builtin_expect(!get_current_smp_active(), 1))		\
+		barrier();						\
+	else								\
+		__smp_mb();						\
+} while (0)
+
+#define smp_mb__after_atomic()						\
+do {									\
+	if (__builtin_expect(!get_current_smp_active(), 1))		\
+		barrier();						\
+	else								\
+		__smp_mb();						\
+} while (0)
+
+#define smp_store_mb(var, value)					\
+do {									\
+	WRITE_ONCE(var, value);						\
+	smp_mb();							\
+} while (0)
+
+#define smp_store_release(p, v)						\
+do {									\
+	if (__builtin_expect(!get_current_smp_active(), 1)) {		\
+		barrier();						\
+		WRITE_ONCE(*(p), (v));					\
+	} else {							\
+		__smp_store_release(p, v);				\
+	}								\
+} while (0)
+
+#define smp_load_acquire(p)						\
+({									\
+	__unqual_scalar_typeof(*(p)) __val;				\
+	if (__builtin_expect(!get_current_smp_active(), 1)) {		\
+		__val = READ_ONCE(*(p));				\
+		barrier();						\
+	} else {							\
+		__val = __smp_load_acquire(p);				\
+	}								\
+	(typeof(*(p)))__val;						\
+})
+
+#endif /* CONFIG_SMP */
 
 #define smp_cond_load_relaxed(ptr, cond_expr)				\
 ({									\
@@ -56,5 +134,7 @@ do {									\
 })
 
 #include <asm-generic/barrier.h>
+
+#endif /* !__ASSEMBLY__ */
 
 #endif

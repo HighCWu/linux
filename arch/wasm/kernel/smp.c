@@ -84,7 +84,7 @@ static void send_ipi_message(const struct cpumask *to_whom,
 	for_each_cpu(i, to_whom)
 		set_bit(operation, &per_cpu_ptr(&ipi_data, i)->bits);
 
-	smp_mb();
+	virt_mb();
 
 	for_each_cpu(i, to_whom)
 		trigger_irq_for_cpu(i, IPI_IRQ);

@@ -45,9 +45,11 @@ void __const_udelay(unsigned long xloops)
 unsigned long long sched_clock(void)
 {
 	static u64 origin = 0;
-	if (!origin)
-		origin = wasm_kernel_get_now_nsec();
-	return wasm_kernel_get_now_nsec() - origin;
+	u64 now = wasm_kernel_get_now_nsec();
+
+	if (unlikely(!origin))
+		origin = now;
+	return now - origin;
 }
 
 static u64 clock_read(struct clocksource *cs)

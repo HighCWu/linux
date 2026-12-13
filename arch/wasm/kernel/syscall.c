@@ -806,7 +806,7 @@ void wasm_note_vfs_modify_range(const struct inode *inode, loff_t pos, size_t le
 	while (atomic_cmpxchg_acquire(&slot->write_lock, 0, 1) != 0)
 		cpu_relax();
 	atomic_inc(&slot->gen);
-	smp_wmb();
+	virt_wmb();
 
 	new_seq = atomic64_inc_return(&wasm_vfs_write_seq);
 	if (new_span != 0 && slot->ino == ino && slot->span != 0) {
@@ -837,7 +837,7 @@ void wasm_note_vfs_modify_range(const struct inode *inode, loff_t pos, size_t le
 		slot->seq = new_seq;
 	}
 
-	smp_wmb();
+	virt_wmb();
 	atomic_inc(&slot->gen);
 	atomic_set_release(&slot->write_lock, 0);
 }
@@ -857,9 +857,9 @@ wasm_vfs_ino_write_seq_v1(s64 ino)
 
 	if (g1 & 1)
 		return atomic64_read(&wasm_vfs_write_seq);
-	smp_rmb();
+	virt_rmb();
 	seq = READ_ONCE(slot->seq);
-	smp_rmb();
+	virt_rmb();
 	if (atomic_read(&slot->gen) != g1)
 		return atomic64_read(&wasm_vfs_write_seq);
 	return seq;
@@ -875,12 +875,12 @@ wasm_vfs_ino_dirty_span_v1(s64 ino, s64 since_seq)
 
 	if (g1 & 1)
 		return -1;
-	smp_rmb();
+	virt_rmb();
 	s_seq = READ_ONCE(slot->seq);
 	s_prev = READ_ONCE(slot->prev_seq);
 	s_ino = READ_ONCE(slot->ino);
 	s_span = READ_ONCE(slot->span);
-	smp_rmb();
+	virt_rmb();
 	if (atomic_read(&slot->gen) != g1)
 		return -1;
 

@@ -30,6 +30,9 @@
 #include <linux/debug_locks.h>
 #include <linux/osq_lock.h>
 #include <linux/hung_task.h>
+#ifdef CONFIG_WASM
+#include <asm/globals.h>
+#endif
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/lock.h>
@@ -158,6 +161,17 @@ static __always_inline bool __mutex_trylock_fast(struct mutex *lock)
 
 	MUTEX_WARN_ON(lock->magic != lock);
 
+#ifdef CONFIG_WASM
+	if (likely(!get_current_smp_active())) {
+		if (likely(atomic_long_read(&lock->owner) == 0UL)) {
+			atomic_long_set(&lock->owner, curr);
+			barrier();
+			return true;
+		}
+		return false;
+	}
+#endif
+
 	if (atomic_long_try_cmpxchg_acquire(&lock->owner, &zero, curr))
 		return true;
 
@@ -168,6 +182,17 @@ static __always_inline bool __mutex_unlock_fast(struct mutex *lock)
 	__cond_releases(true, lock)
 {
 	unsigned long curr = (unsigned long)current;
+
+#ifdef CONFIG_WASM
+	if (likely(!get_current_smp_active())) {
+		if (likely(atomic_long_read(&lock->owner) == curr)) {
+			barrier();
+			atomic_long_set(&lock->owner, 0UL);
+			return true;
+		}
+		return false;
+	}
+#endif
 
 	return atomic_long_try_cmpxchg_release(&lock->owner, &curr, 0UL);
 }
