@@ -125,11 +125,11 @@ void __init smp_prepare_boot_cpu(void)
 void __init smp_prepare_cpus(unsigned int max_cpus)
 {
 	unsigned int i;
-	if (max_cpus > 1)
-		wasm_enable_smp();
 	for_each_possible_cpu(i)
 		if (i < max_cpus)
 			set_cpu_present(i, true);
+	if (num_present_cpus() > 1)
+		wasm_enable_smp();
 }
 
 void __init smp_init_cpus(unsigned int ncpus)
