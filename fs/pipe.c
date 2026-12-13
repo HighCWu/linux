@@ -1025,7 +1025,9 @@ static const struct dentry_operations pipefs_dentry_operations = {
 	.d_dname	= pipefs_dname,
 };
 
+#ifndef CONFIG_WASM
 static const struct file_operations pipeanon_fops;
+#endif
 
 static struct inode * get_pipe_inode(void)
 {
