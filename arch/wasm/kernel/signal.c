@@ -27,6 +27,7 @@ struct wasm_signal_frame {
 	struct wasm_signal_syscall_v1 syscall_snapshot;
 	struct wasm_signal_syscall_v1 syscall_override;
 	bool has_syscall_override;
+	unsigned int saved_syscall_nesting;
 };
 
 static struct wasm_signal_syscall_v1
@@ -110,6 +111,7 @@ static void call_signal_handler(struct ksignal *ksig, struct pt_regs *regs)
 	frame.previous = previous_frame;
 	frame.previous_info = previous_info;
 	frame.syscall_snapshot = snapshot_signal_syscall(&saved_regs);
+	frame.saved_syscall_nesting = ti->syscall_nesting;
 
 	/* Old modules may still receive ordinary callbacks without a C stack
 	 * export. A registered alternative stack, however, requires the v1 ABI. */
@@ -165,6 +167,7 @@ static void call_signal_handler(struct ksignal *ksig, struct pt_regs *regs)
 	}
 	ti->active_signal_frame = previous_frame;
 	ti->active_siginfo = previous_info;
+	ti->syscall_nesting = frame.saved_syscall_nesting;
 	/* Like rt_sigreturn, normal callback completion restores the saved/edited
 	 * registration, including one temporarily disabled by SS_AUTODISARM.
 	 * A SjLj exit skips this restoration and keeps the disarmed state. */
@@ -259,6 +262,8 @@ wasm_clear_active_siginfo(void)
 	 * the escaped inner frame. Each JS callback unwinds exactly one level. */
 	ti->active_siginfo = frame ? frame->previous_info : NULL;
 	ti->active_signal_frame = frame ? frame->previous : NULL;
+	if (frame)
+		ti->syscall_nesting = frame->saved_syscall_nesting;
 }
 
 __attribute__((export_name("copy_signal_frame"))) int

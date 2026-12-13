@@ -23,9 +23,16 @@ struct pending_irqs {
 	atomic64_t words[NR_IRQS / 64];
 };
 
+#define WASM_TIMER_SYSCALL_BUDGET 64U
+
+struct wasm_cpu_timer {
+	u64 deadline_ns;
+	u32 syscall_countdown;
+};
+
 static DEFINE_PER_CPU(unsigned long, irqflags);
 static DEFINE_PER_CPU(struct pending_irqs, irq_pending);
-static DEFINE_PER_CPU(u64, timer_deadline_ns);
+static DEFINE_PER_CPU(struct wasm_cpu_timer, wasm_timer);
 
 /* delivery target per hwirq, maintained by wasm_irq_set_affinity */
 static u32 irq_target[NR_IRQS];
@@ -39,12 +46,15 @@ static void pend_irq(struct pending_irqs *pending, irq_hw_number_t irq)
 
 void wasm_set_timer_deadline(u64 deadline_ns)
 {
-	__this_cpu_write(timer_deadline_ns, deadline_ns);
+	struct wasm_cpu_timer *t = this_cpu_ptr(&wasm_timer);
+
+	t->deadline_ns = deadline_ns;
+	t->syscall_countdown = 1;
 }
 
 u64 wasm_get_timer_deadline(void)
 {
-	return __this_cpu_read(timer_deadline_ns);
+	return this_cpu_ptr(&wasm_timer)->deadline_ns;
 }
 
 bool wasm_has_pending_irq(void)
@@ -55,7 +65,8 @@ bool wasm_has_pending_irq(void)
 void __cpuidle arch_cpu_idle(void)
 {
 	struct pending_irqs *pending = this_cpu_ptr(&irq_pending);
-	u64 deadline = __this_cpu_read(timer_deadline_ns);
+	struct wasm_cpu_timer *t = this_cpu_ptr(&wasm_timer);
+	u64 deadline = t->deadline_ns;
 	u64 now;
 	s64 timeout_ns;
 	bool has_work_source;
@@ -69,7 +80,7 @@ void __cpuidle arch_cpu_idle(void)
 	} else {
 		now = wasm_kernel_get_now_nsec();
 		if ((s64)(deadline - now) <= 0) {
-			__this_cpu_write(timer_deadline_ns, 0);
+			t->deadline_ns = 0;
 			pend_irq(pending, TIMER_IRQ);
 			raw_local_irq_enable();
 			return;
@@ -90,9 +101,8 @@ void __cpuidle arch_cpu_idle(void)
 		 * a deadline that was replaced while this cpu was waiting.
 		 */
 		now = wasm_kernel_get_now_nsec();
-		if ((s64)(now - deadline) >= 0 &&
-		    __this_cpu_read(timer_deadline_ns) == deadline) {
-			__this_cpu_write(timer_deadline_ns, 0);
+		if ((s64)(now - deadline) >= 0 && t->deadline_ns == deadline) {
+			t->deadline_ns = 0;
 			pend_irq(pending, TIMER_IRQ);
 		}
 	}
@@ -117,16 +127,33 @@ void __cpuidle arch_cpu_idle(void)
 void wasm_timer_check(void)
 {
 	unsigned long flags;
+	struct wasm_cpu_timer *t = this_cpu_ptr(&wasm_timer);
 	u64 deadline;
 
 	local_irq_save(flags);
-	deadline = __this_cpu_read(timer_deadline_ns);
+	deadline = t->deadline_ns;
 	if (deadline &&
 	    (s64)(wasm_kernel_get_now_nsec() - deadline) >= 0) {
-		__this_cpu_write(timer_deadline_ns, 0);
+		t->deadline_ns = 0;
 		pend_irq(this_cpu_ptr(&irq_pending), TIMER_IRQ);
 	}
 	local_irq_restore(flags);
+}
+
+void wasm_timer_check_syscall(void)
+{
+	struct wasm_cpu_timer *t = this_cpu_ptr(&wasm_timer);
+	u32 count;
+
+	if (likely(!t->deadline_ns))
+		return;
+	count = t->syscall_countdown;
+	if (likely(count > 1)) {
+		t->syscall_countdown = count - 1;
+		return;
+	}
+	t->syscall_countdown = WASM_TIMER_SYSCALL_BUDGET;
+	wasm_timer_check();
 }
 
 /*
@@ -189,7 +216,11 @@ unsigned long noinstr arch_local_save_flags(void)
 static void noinstr run_irqs(void)
 {
 	struct pending_irqs *p = this_cpu_ptr(&irq_pending);
-	u64 summary = atomic64_xchg(&p->summary, 0);
+	u64 summary;
+
+	if (likely(!atomic64_read(&p->summary)))
+		return;
+	summary = atomic64_xchg(&p->summary, 0);
 
 	while (summary) {
 		int word = __ffs64(summary);

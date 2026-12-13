@@ -36,6 +36,7 @@ struct thread_info {
 	unsigned long tp_value;
 	/* Execution phase, independent of the saved syscall/signal registers. */
 	bool in_user_context;
+	unsigned int syscall_nesting;
 	const struct kernel_siginfo *active_siginfo;
 	struct wasm_signal_frame *active_signal_frame;
 	/* Non-NULL only until a newly-created Worker starts or is aborted. */
@@ -58,6 +59,7 @@ struct thread_info {
 		.context_mm = NULL,                  \
 		.tp_value = ~0UL,                    \
 		.in_user_context = false,            \
+		.syscall_nesting = 0,                \
 		.active_siginfo = NULL,              \
 		.active_signal_frame = NULL,         \
 		.bootstrap_args = NULL,              \

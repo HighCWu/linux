@@ -10,6 +10,8 @@ void noinstr wasm_set_user_context(bool user)
 {
 	unsigned long flags;
 
+	if (likely(current_thread_info()->in_user_context == user))
+		return;
 	raw_local_irq_save(flags);
 	if (current_thread_info()->in_user_context != user) {
 		if (user)

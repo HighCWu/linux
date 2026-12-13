@@ -91,10 +91,19 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 	     unsigned long arg2, unsigned long arg3, unsigned long arg4,
 	     unsigned long arg5)
 {
+	struct thread_info *ti = current_thread_info();
 	struct pt_regs *regs = current_pt_regs();
+	struct pt_regs saved_outer;
+	bool nested = unlikely(ti->syscall_nesting != 0);
+	bool sp_loaded = false;
 	unsigned long sp = 0;
 	int sp_error = 0;
 	bool first_entry = true;
+	long ret;
+
+	if (nested)
+		saved_outer = *regs;
+	ti->syscall_nesting++;
 
 	for (;;) {
 		/*
@@ -115,8 +124,7 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 		local_irq_enable();
 
 		if (first_entry) {
-			sp_error = wasm_user_signal_v1_stack_pointer(&sp);
-			regs->user_sp = sp;
+			regs->user_sp = 0;
 			regs->syscall_args[0] = arg0;
 			regs->syscall_args[1] = arg1;
 			regs->syscall_args[2] = arg2;
@@ -124,6 +132,15 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 			regs->syscall_args[4] = arg4;
 			regs->syscall_args[5] = arg5;
 			first_entry = false;
+		}
+
+		if (unlikely(!sp_loaded &&
+			     (nr == __NR_sigaltstack || current->ptrace ||
+			      (READ_ONCE(ti->syscall_work) &
+			       SYSCALL_WORK_ENTER)))) {
+			sp_error = wasm_user_signal_v1_stack_pointer(&sp);
+			regs->user_sp = sp;
+			sp_loaded = true;
 		}
 
 		/* Generic ptrace entry work reads the current syscall number. */
@@ -134,37 +151,47 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 		regs->syscall_nr = nr;
 		regs->restart_syscall_nr = -1;
 
+		if (unlikely(!sp_loaded && nr == __NR_sigaltstack)) {
+			sp_error = wasm_user_signal_v1_stack_pointer(&sp);
+			regs->user_sp = sp;
+			sp_loaded = true;
+		}
+
 		/*
 		 * Deliver timers armed against a busy task that only enters the
 		 * kernel for syscalls; nothing else polls the clockevent deadline
 		 * for it.
 		 */
-		wasm_timer_check();
+		wasm_timer_check_syscall();
 		wasm_service_remote_request(current);
 
 		if (nr == __NR_sigaltstack && sp_error)
 			regs->syscall_return = sp_error;
 		else if (nr != -1 && (nr < 0 || nr >= ARRAY_SIZE(syscall_table)))
 			regs->syscall_return = -ENOSYS;
-		else if (nr >= 0) {
-			struct pt_regs entered = *regs;
-			long result;
+		else if (nr >= 0)
+			regs->syscall_return = syscall_table[nr](regs);
 
-			/* A direct allocator may call back into Linux (for example
-			 * while acquiring a userspace mutex). Nested calls use the
-			 * same task_pt_regs storage. Preserve the outer entry state,
-			 * including any ptrace edits, before reporting its exit. */
-			result = syscall_table[nr](regs);
-			*regs = entered;
-			regs->syscall_return = result;
+		if (unlikely(!sp_loaded &&
+			     (current->ptrace ||
+			      (READ_ONCE(ti->syscall_work) &
+			       SYSCALL_WORK_EXIT)))) {
+			sp_error = wasm_user_signal_v1_stack_pointer(&sp);
+			regs->user_sp = sp;
+			sp_loaded = true;
 		}
 
 		instrumentation_end();
 		syscall_exit_to_user_mode(regs);
 		regs->user_mode = 1;
 
-		if (regs->restart_syscall_nr < 0)
-			return regs->syscall_return;
+		if (regs->restart_syscall_nr < 0) {
+			ret = regs->syscall_return;
+			ti->syscall_nesting--;
+			if (nested)
+				*regs = saved_outer;
+			return ret;
+		}
 		nr = regs->restart_syscall_nr;
 	}
 }

@@ -48,6 +48,9 @@ void wasm_worker_prepare_user_return(struct pt_regs *regs)
 	unsigned long work;
 
 	lockdep_assert_irqs_disabled();
+	if (likely(!test_thread_flag(TIF_WASM_WORKER_BARRIER) &&
+		   wasm_kernel_worker_checkpoint_v2() == 0))
+		return;
 	wasm_worker_checkpoint_wait();
 	/*
 	 * Waiting may queue ordinary reschedule or signal return work. The
