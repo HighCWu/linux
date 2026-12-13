@@ -422,7 +422,7 @@ static __always_inline bool wasm_try_fast_leaf0(long nr, long *ret_out)
 
 	t->syscall_countdown = count - 1;
 	instrumentation_begin();
-	pid = task_pid(tsk);
+	pid = tsk->thread_pid;
 	if (likely(pid && pid->level == 0)) {
 		if (nr == __NR_getppid) {
 			if (likely(!get_current_smp_active())) {
