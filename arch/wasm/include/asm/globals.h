@@ -20,7 +20,8 @@ __asm__(".globaltype __stack_pointer, " WASM_PTR_TYPE "\n"
 	".globaltype current_syscall_countdown, i32\n"
 	".globaltype current_direct_syscall_flags, i32\n"
 	".globaltype current_direct_syscall_refresh_gettid, i32\n"
-	".globaltype current_direct_syscall_saved_sp, " WASM_PTR_TYPE "\n");
+	".globaltype current_direct_syscall_saved_sp, " WASM_PTR_TYPE "\n"
+	".globaltype current_worker_checkpoint_unjoined, i32\n");
 
 static inline __attribute__((always_inline)) void set_stack_pointer(void *ptr)
 {
@@ -240,6 +241,24 @@ set_direct_syscall_saved_sp(void *ptr)
 	__asm__ volatile(
 		"local.get %0\n"
 		"global.set current_direct_syscall_saved_sp" ::"r"(ptr));
+}
+
+static inline __attribute__((always_inline)) u32
+get_current_worker_checkpoint_unjoined(void)
+{
+	u32 val;
+	__asm__ volatile("global.get current_worker_checkpoint_unjoined\n"
+			 "local.set %0"
+			 : "=r"(val));
+	return val;
+}
+
+static inline __attribute__((always_inline)) void
+set_current_worker_checkpoint_unjoined(u32 val)
+{
+	__asm__ volatile(
+		"local.get %0\n"
+		"global.set current_worker_checkpoint_unjoined" ::"r"(val));
 }
 
 void set_current_cpu(int cpu);

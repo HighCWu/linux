@@ -44,7 +44,9 @@ __asm__(".globl current_cpu\n"
 	".globl current_direct_syscall_refresh_gettid\n"
 	"current_direct_syscall_refresh_gettid:\n"
 	".globl current_direct_syscall_saved_sp\n"
-	"current_direct_syscall_saved_sp:\n");
+	"current_direct_syscall_saved_sp:\n"
+	".globl current_worker_checkpoint_unjoined\n"
+	"current_worker_checkpoint_unjoined:\n");
 
 static inline void wasm_update_leaf0_root_up(struct task_struct *task)
 {
@@ -107,6 +109,8 @@ wasm_direct_syscall_set_flag_bit(u32 mask, int set)
 	else
 		flags &= ~mask;
 	set_direct_syscall_flags(flags);
+	if (mask & 2u)
+		set_current_worker_checkpoint_unjoined(set ? 0u : 1u);
 }
 
 __attribute__((export_name("direct_syscall_get_flags_v1"))) u32

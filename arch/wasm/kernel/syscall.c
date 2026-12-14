@@ -122,6 +122,21 @@ static noinline void wasm_syscall_periodic_work(void)
 	 !IS_ENABLED(CONFIG_PROVE_LOCKING) &&                           \
 	 !IS_ENABLED(CONFIG_AUDITSYSCALL) && !IS_ENABLED(CONFIG_RSEQ))
 
+static __always_inline bool wasm_worker_checkpoint_may_need_wait(void)
+{
+	if (likely(get_current_worker_checkpoint_unjoined()))
+		return false;
+	return atomic_read(&wasm_fast_global_state.worker_checkpoint) != 0;
+}
+
+static __always_inline u64 wasm_fast_state_check(void)
+{
+	if (likely(get_current_worker_checkpoint_unjoined()))
+		return (u64)(u32)atomic_read(
+			&wasm_fast_global_state.remote_published);
+	return wasm_fast_global_state_read();
+}
+
 static noinline long wasm_syscall_body(long nr, unsigned long arg0,
 				       unsigned long arg1, unsigned long arg2,
 				       unsigned long arg3, unsigned long arg4,
@@ -179,8 +194,7 @@ static noinline long wasm_syscall_body(long nr, unsigned long arg0,
 		ti_work = read_thread_flags();
 		if (likely(!(ti_work & EXIT_TO_USER_MODE_WORK) &&
 			   !(READ_ONCE(ti->syscall_work) & SYSCALL_WORK_EXIT) &&
-			   !atomic_read(
-				   &wasm_fast_global_state.worker_checkpoint))) {
+			   !wasm_worker_checkpoint_may_need_wait())) {
 			instrumentation_end();
 			ti->in_user_context = true;
 			regs->user_mode = 1;
@@ -445,7 +459,7 @@ static __always_inline long wasm_try_fast_leaf0(long nr)
 			     (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
 		       (u64)tsk->ptrace |
 		       (u64)(read_ti_thread_flags(ti) & EXIT_TO_USER_MODE_WORK) |
-		       wasm_fast_global_state_read())) != 0))
+		       wasm_fast_state_check())) != 0))
 		return -1;
 
 	count = get_current_syscall_countdown();
@@ -500,8 +514,7 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 		     ((READ_ONCE(ti->syscall_work) &
 		       (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
 		      current->ptrace |
-		      atomic_read(
-			      &wasm_fast_global_state.worker_checkpoint)) != 0))
+		      (u32)wasm_worker_checkpoint_may_need_wait()) != 0))
 		return false;
 
 	regs = current_pt_regs();
@@ -537,7 +550,7 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 	ti_work = read_thread_flags();
 	if (likely(!(ti_work & EXIT_TO_USER_MODE_WORK) &&
 		   !(READ_ONCE(ti->syscall_work) & SYSCALL_WORK_EXIT) &&
-		   !atomic_read(&wasm_fast_global_state.worker_checkpoint))) {
+		   !wasm_worker_checkpoint_may_need_wait())) {
 		instrumentation_end();
 		ti->in_user_context = true;
 		regs->user_mode = 1;
@@ -622,7 +635,7 @@ static noinline long wasm_try_fast_rw(long nr, unsigned long fd,
 			     (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
 		       (u64)tsk->ptrace |
 		       (u64)(read_ti_thread_flags(ti) & EXIT_TO_USER_MODE_WORK) |
-		       wasm_fast_global_state_read())) != 0))
+		       wasm_fast_state_check())) != 0))
 		return -1;
 
 	count = get_current_syscall_countdown();
@@ -637,6 +650,7 @@ static noinline long wasm_try_fast_rw(long nr, unsigned long fd,
 	if (unlikely(!files || atomic_read(&files->count) != 1))
 		return -1;
 
+	fd = (unsigned int)fd;
 	fdt = rcu_dereference_raw(files->fdt);
 	if (unlikely(fd >= fdt->max_fds))
 		return -1;
@@ -731,7 +745,7 @@ wasm_vdso_clock_mono_ns(void)
 			     (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
 		       (u64)current->ptrace |
 		       (u64)(read_thread_flags() & EXIT_TO_USER_MODE_WORK) |
-		       wasm_fast_global_state_read())) != 0))
+		       wasm_fast_state_check())) != 0))
 		return -1;
 
 	count = get_current_syscall_countdown();
