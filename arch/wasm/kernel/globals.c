@@ -38,7 +38,13 @@ __asm__(".globl current_cpu\n"
 	".globl current_leaf0_root_up\n"
 	"current_leaf0_root_up:\n"
 	".globl current_syscall_countdown\n"
-	"current_syscall_countdown:\n");
+	"current_syscall_countdown:\n"
+	".globl current_direct_syscall_flags\n"
+	"current_direct_syscall_flags:\n"
+	".globl current_direct_syscall_refresh_gettid\n"
+	"current_direct_syscall_refresh_gettid:\n"
+	".globl current_direct_syscall_saved_sp\n"
+	"current_direct_syscall_saved_sp:\n");
 
 static inline void wasm_update_leaf0_root_up(struct task_struct *task)
 {
@@ -89,4 +95,40 @@ void set_current_task(struct task_struct *task)
 struct task_struct *get_current_task_on(int cpu)
 {
 	return current_tasks[cpu];
+}
+
+__attribute__((export_name("direct_syscall_set_flag_bit_v1"))) void
+wasm_direct_syscall_set_flag_bit(u32 mask, int set)
+{
+	u32 flags = get_direct_syscall_flags();
+
+	if (set)
+		flags |= mask;
+	else
+		flags &= ~mask;
+	set_direct_syscall_flags(flags);
+}
+
+__attribute__((export_name("direct_syscall_get_flags_v1"))) u32
+wasm_direct_syscall_get_flags(void)
+{
+	return get_direct_syscall_flags();
+}
+
+__attribute__((export_name("direct_syscall_set_refresh_gettid_v1"))) void
+wasm_direct_syscall_set_refresh_gettid(u32 val)
+{
+	set_direct_syscall_refresh_gettid(val);
+}
+
+__attribute__((export_name("direct_syscall_recover_v1"))) int
+wasm_direct_syscall_recover(void)
+{
+	u32 flags = get_direct_syscall_flags();
+
+	if ((flags & 1u) == 0)
+		return 0;
+	set_stack_pointer(get_direct_syscall_saved_sp());
+	set_direct_syscall_flags(flags & ~1u);
+	return 1;
 }

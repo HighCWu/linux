@@ -17,7 +17,10 @@ __asm__(".globaltype __stack_pointer, " WASM_PTR_TYPE "\n"
 	".globaltype current_wasm_timer, " WASM_PTR_TYPE "\n"
 	".globaltype current_smp_active, i32\n"
 	".globaltype current_leaf0_root_up, i32\n"
-	".globaltype current_syscall_countdown, i32\n");
+	".globaltype current_syscall_countdown, i32\n"
+	".globaltype current_direct_syscall_flags, i32\n"
+	".globaltype current_direct_syscall_refresh_gettid, i32\n"
+	".globaltype current_direct_syscall_saved_sp, " WASM_PTR_TYPE "\n");
 
 static inline __attribute__((always_inline)) void set_stack_pointer(void *ptr)
 {
@@ -184,6 +187,59 @@ set_current_syscall_countdown(u32 count)
 {
 	__asm__ volatile("local.get %0\n"
 			 "global.set current_syscall_countdown" ::"r"(count));
+}
+
+static inline __attribute__((always_inline)) u32
+get_direct_syscall_flags(void)
+{
+	u32 flags;
+	__asm__ volatile("global.get current_direct_syscall_flags\n"
+			 "local.set %0"
+			 : "=r"(flags));
+	return flags;
+}
+
+static inline __attribute__((always_inline)) void
+set_direct_syscall_flags(u32 flags)
+{
+	__asm__ volatile("local.get %0\n"
+			 "global.set current_direct_syscall_flags" ::"r"(flags));
+}
+
+static inline __attribute__((always_inline)) u32
+get_direct_syscall_refresh_gettid(void)
+{
+	u32 val;
+	__asm__ volatile("global.get current_direct_syscall_refresh_gettid\n"
+			 "local.set %0"
+			 : "=r"(val));
+	return val;
+}
+
+static inline __attribute__((always_inline)) void
+set_direct_syscall_refresh_gettid(u32 val)
+{
+	__asm__ volatile(
+		"local.get %0\n"
+		"global.set current_direct_syscall_refresh_gettid" ::"r"(val));
+}
+
+static inline __attribute__((always_inline)) void *
+get_direct_syscall_saved_sp(void)
+{
+	void *ptr;
+	__asm__ volatile("global.get current_direct_syscall_saved_sp\n"
+			 "local.set %0"
+			 : "=r"(ptr));
+	return ptr;
+}
+
+static inline __attribute__((always_inline)) void
+set_direct_syscall_saved_sp(void *ptr)
+{
+	__asm__ volatile(
+		"local.get %0\n"
+		"global.set current_direct_syscall_saved_sp" ::"r"(ptr));
 }
 
 void set_current_cpu(int cpu);

@@ -70,6 +70,9 @@ void wasm_import(user, call)(void);
 void wasm_import(user, switch_entry)(uintptr_t fn, uintptr_t arg);
 /* Private execution contract: zero unless a suspended clone3 is in progress. */
 uintptr_t wasm_import(user_fork_v1, entry)(void);
+long wasm_import(user_syscall_v1, slow)(long nr, unsigned long arg0,
+		unsigned long arg1, unsigned long arg2, unsigned long arg3,
+		unsigned long arg4, unsigned long arg5);
 void wasm_import(user, call_signal_handler)(uintptr_t fn, u32 sig);
 int wasm_import(user, call_siginfo_handler)(uintptr_t trampoline,
 					    uintptr_t fn, u32 sig);

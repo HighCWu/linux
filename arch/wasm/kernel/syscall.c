@@ -1,5 +1,6 @@
 #include <linux/entry-common.h>
 #include <linux/io_uring.h>
+#include <linux/limits.h>
 #include <linux/minmax.h>
 #include <linux/mman.h>
 #include <linux/mm.h>
@@ -632,6 +633,81 @@ wasm_vdso_clock_mono_ns(void)
 	ns = ktime_get_mono_fast_ns();
 	instrumentation_end();
 	return (s64)ns;
+}
+
+static noinline long wasm_syscall_direct_body(long nr, unsigned long arg0,
+					      unsigned long arg1,
+					      unsigned long arg2,
+					      unsigned long arg3,
+					      unsigned long arg4,
+					      unsigned long arg5)
+{
+	long ret;
+
+	if (unlikely((unsigned long)nr >= __NR_gettid &&
+		     ((unsigned long)nr > INT_MAX || nr == __NR_clone ||
+		      nr == __NR_clone3 || nr == __NR_execve ||
+		      nr == __NR_execveat || nr == 244 ||
+		      (nr == __NR_gettid &&
+		       get_direct_syscall_refresh_gettid()))))
+		return wasm_user_syscall_v1_slow(nr, arg0, arg1, arg2, arg3,
+						 arg4, arg5);
+
+	set_direct_syscall_flags(get_direct_syscall_flags() | 1u);
+
+	if ((unsigned long)(nr - __NR_read) <= 1) {
+		if (!wasm_try_fast3(nr, arg0, arg1, arg2, &ret))
+			ret = wasm_syscall_slow(nr, arg0, arg1, arg2, 0, 0, 0);
+	} else if (nr == WASM_FAST_CLOCK_GETTIME_NR) {
+		if (arg0 == CLOCK_MONOTONIC && arg1 != 0) {
+			s64 ns = wasm_vdso_clock_mono_ns();
+
+			if (ns >= 0) {
+				struct __kernel_timespec ts;
+
+				ts.tv_sec = (u64)ns / NSEC_PER_SEC;
+				ts.tv_nsec = (u64)ns % NSEC_PER_SEC;
+				if (wasm_user_write((void __user *)arg1, &ts,
+						    sizeof(ts)) == 0) {
+					set_direct_syscall_flags(
+						get_direct_syscall_flags() &
+						~1u);
+					return 0;
+				}
+			}
+		}
+		if (!wasm_try_fast3(nr, arg0, arg1, arg2, &ret))
+			ret = wasm_syscall_slow(nr, arg0, arg1, arg2, 0, 0, 0);
+	} else if (nr == __NR_gettid) {
+		ret = wasm_try_fast_leaf0(nr);
+		if (ret < 0)
+			ret = wasm_syscall_slow(nr, 0, 0, 0, 0, 0, 0);
+	} else {
+		ret = wasm_syscall_slow(nr, arg0, arg1, arg2, arg3, arg4, arg5);
+	}
+
+	set_direct_syscall_flags(get_direct_syscall_flags() & ~1u);
+	return ret;
+}
+
+__attribute__((export_name("syscall_direct_v2"))) noinstr long
+wasm_syscall_direct_v2(long nr, unsigned long arg0, unsigned long arg1,
+		       unsigned long arg2, unsigned long arg3,
+		       unsigned long arg4, unsigned long arg5)
+{
+	if (unlikely(get_direct_syscall_flags() != 0))
+		return wasm_user_syscall_v1_slow(nr, arg0, arg1, arg2, arg3,
+						 arg4, arg5);
+
+	if (likely((unsigned long)(nr - __NR_getpid) <= 1)) {
+		long ret = wasm_try_fast_leaf0(nr);
+
+		if (likely(ret >= 0))
+			return ret;
+	}
+
+	set_direct_syscall_saved_sp(get_stack_pointer());
+	return wasm_syscall_direct_body(nr, arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 /* Private compiler/Worker execution boundary, not a Linux syscall. The host
