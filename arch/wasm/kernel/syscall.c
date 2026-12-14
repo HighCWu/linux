@@ -430,20 +430,22 @@ static __always_inline long wasm_try_fast_leaf0(long nr)
 	if (!WASM_FAST_SYSCALL_ENABLED)
 		return -1;
 
-	count = get_current_syscall_countdown();
-	if (unlikely(count <= 1))
-		return -1;
-
 	tsk = current;
 	ti = task_thread_info(tsk);
-	summary = (const volatile s64 *)get_current_irq_summary();
 	if (unlikely((((u64)ti->syscall_nesting |
 		       (u64)(READ_ONCE(ti->syscall_work) &
 			     (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
 		       (u64)tsk->ptrace |
 		       (u64)(read_ti_thread_flags(ti) & EXIT_TO_USER_MODE_WORK) |
-		       wasm_fast_global_state_read() |
-		       (u64)*summary)) != 0))
+		       wasm_fast_global_state_read())) != 0))
+		return -1;
+
+	count = get_current_syscall_countdown();
+	if (unlikely(count <= 1))
+		return -1;
+
+	summary = (const volatile s64 *)get_current_irq_summary();
+	if (unlikely(*summary != 0))
 		return -1;
 
 	if (likely(get_current_leaf0_root_up())) {
@@ -608,19 +610,21 @@ wasm_vdso_clock_mono_ns(void)
 	if (!WASM_FAST_SYSCALL_ENABLED)
 		return -1;
 
-	count = get_current_syscall_countdown();
-	if (unlikely(count <= 1))
-		return -1;
-
 	ti = current_thread_info();
-	summary = (const volatile s64 *)get_current_irq_summary();
 	if (unlikely((((u64)ti->syscall_nesting |
 		       (u64)(READ_ONCE(ti->syscall_work) &
 			     (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
 		       (u64)current->ptrace |
 		       (u64)(read_thread_flags() & EXIT_TO_USER_MODE_WORK) |
-		       wasm_fast_global_state_read() |
-		       (u64)*summary)) != 0))
+		       wasm_fast_global_state_read())) != 0))
+		return -1;
+
+	count = get_current_syscall_countdown();
+	if (unlikely(count <= 1))
+		return -1;
+
+	summary = (const volatile s64 *)get_current_irq_summary();
+	if (unlikely(*summary != 0))
 		return -1;
 
 	set_current_syscall_countdown(count - 1);
