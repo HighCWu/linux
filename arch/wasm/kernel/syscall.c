@@ -1,19 +1,26 @@
 #include <linux/entry-common.h>
+#include <linux/fdtable.h>
+#include <linux/file.h>
+#include <linux/fsnotify.h>
 #include <linux/io_uring.h>
 #include <linux/limits.h>
+#include <linux/major.h>
 #include <linux/minmax.h>
 #include <linux/mman.h>
 #include <linux/mm.h>
 #include <linux/nommu_mincore.h>
 #include <linux/overflow.h>
 #include <linux/percpu.h>
+#include <linux/pipe_fs_i.h>
 #include <linux/preempt.h>
 #include <linux/rcupdate.h>
 #include <linux/pid_namespace.h>
 #include <linux/resource.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
+#include <linux/sched/xacct.h>
 #include <linux/seccomp.h>
+#include <linux/security.h>
 #include <linux/syscalls.h>
 #include <linux/string.h>
 #include <linux/time.h>
@@ -589,12 +596,119 @@ wasm_syscall_try_leaf0(long nr)
 	return wasm_try_fast_leaf0(nr);
 }
 
+static noinline long wasm_try_fast_rw(long nr, unsigned long fd,
+				      unsigned long buf, unsigned long len)
+{
+	struct task_struct *tsk;
+	struct thread_info *ti;
+	const volatile s64 *summary;
+	struct files_struct *files;
+	struct fdtable *fdt;
+	struct file *file;
+	struct inode *inode;
+	u32 count;
+	long ret;
+
+	if (!WASM_FAST_SYSCALL_ENABLED)
+		return -1;
+	if (unlikely(len == 0 || len > PAGE_SIZE || buf == 0 ||
+		     !access_ok((const void __user *)buf, len)))
+		return -1;
+
+	tsk = current;
+	ti = task_thread_info(tsk);
+	if (unlikely((((u64)ti->syscall_nesting |
+		       (u64)(READ_ONCE(ti->syscall_work) &
+			     (SYSCALL_WORK_ENTER | SYSCALL_WORK_EXIT)) |
+		       (u64)tsk->ptrace |
+		       (u64)(read_ti_thread_flags(ti) & EXIT_TO_USER_MODE_WORK) |
+		       wasm_fast_global_state_read())) != 0))
+		return -1;
+
+	count = get_current_syscall_countdown();
+	if (unlikely(count <= 1))
+		return -1;
+
+	summary = (const volatile s64 *)get_current_irq_summary();
+	if (unlikely(*summary != 0))
+		return -1;
+
+	files = tsk->files;
+	if (unlikely(!files || atomic_read(&files->count) != 1))
+		return -1;
+
+	fdt = rcu_dereference_raw(files->fdt);
+	if (unlikely(fd >= fdt->max_fds))
+		return -1;
+
+	file = rcu_dereference_raw(fdt->fd[fd]);
+	if (unlikely(!file))
+		return -1;
+
+	if (nr == __NR_read) {
+		if (unlikely(!(file->f_mode & FMODE_READ)))
+			return -1;
+	} else {
+		if (unlikely(!(file->f_mode & FMODE_WRITE)))
+			return -1;
+	}
+
+	inode = file_inode(file);
+	if (unlikely(fsnotify_sb_has_watchers(inode->i_sb)))
+		return -1;
+
+#if IS_ENABLED(CONFIG_SECURITY_APPARMOR) || IS_ENABLED(CONFIG_SECURITY_SELINUX)
+	if (unlikely(security_file_permission(
+			file, nr == __NR_read ? MAY_READ : MAY_WRITE)))
+		return -1;
+#endif
+
+	if (file->f_op == &pipeanon_fops) {
+		if (nr == __NR_read)
+			ret = anon_pipe_try_read_leaf(file, (char __user *)buf,
+						      len);
+		else
+			ret = anon_pipe_try_write_leaf(
+				file, (const char __user *)buf, len);
+		if (unlikely(ret < 0))
+			return -1;
+	} else if (S_ISCHR(inode->i_mode) &&
+		   inode->i_rdev == MKDEV(MEM_MAJOR, 5)) {
+		if (nr == __NR_read) {
+			if (unlikely(wasm_user_write_zeroes(
+					(void __user *)buf, len)))
+				return -1;
+		}
+		ret = (long)len;
+	} else if (S_ISCHR(inode->i_mode) &&
+		   inode->i_rdev == MKDEV(MEM_MAJOR, 3)) {
+		ret = (nr == __NR_read) ? 0L : (long)len;
+	} else {
+		return -1;
+	}
+
+	set_current_syscall_countdown(count - 1);
+	if (nr == __NR_read) {
+		add_rchar(tsk, ret);
+		inc_syscr(tsk);
+	} else {
+		add_wchar(tsk, ret);
+		inc_syscw(tsk);
+	}
+	return ret;
+}
+
 __attribute__((export_name("syscall_fast3_v1"))) noinstr long
 wasm_syscall_fast3(long nr, unsigned long arg0, unsigned long arg1,
 		   unsigned long arg2)
 {
 	long ret;
 
+	if ((unsigned long)(nr - __NR_read) <= 1) {
+		ret = wasm_try_fast_rw(nr, arg0, arg1, arg2);
+		if (likely(ret >= 0))
+			return ret;
+	}
 	if (wasm_try_fast3(nr, arg0, arg1, arg2, &ret))
 		return ret;
 	return wasm_syscall_slow(nr, arg0, arg1, arg2, 0, 0, 0);
@@ -701,6 +815,11 @@ wasm_syscall_direct_v2(long nr, unsigned long arg0, unsigned long arg1,
 
 	if (likely((unsigned long)(nr - __NR_getpid) <= 1)) {
 		long ret = wasm_try_fast_leaf0(nr);
+
+		if (likely(ret >= 0))
+			return ret;
+	} else if ((unsigned long)(nr - __NR_read) <= 1) {
+		long ret = wasm_try_fast_rw(nr, arg0, arg1, arg2);
 
 		if (likely(ret >= 0))
 			return ret;

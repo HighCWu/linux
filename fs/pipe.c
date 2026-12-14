@@ -30,6 +30,9 @@
 
 #include <linux/uaccess.h>
 #include <asm/ioctls.h>
+#ifdef CONFIG_WASM
+#include <asm/globals.h>
+#endif
 
 #include "internal.h"
 
@@ -741,6 +744,171 @@ bool anon_pipe_try_write_direct(struct file *filp, const char __user *ubuf,
 		kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
 	*ret_out = total_len;
 	return true;
+}
+
+long anon_pipe_try_read_leaf(struct file *filp, char __user *ubuf,
+			     size_t total_len)
+{
+	struct pipe_inode_info *pipe = filp->private_data;
+	const bool smp = get_current_smp_active() != 0;
+	struct pipe_buffer *buf;
+	unsigned int head, tail;
+	size_t chars;
+	int free_slot = -1;
+
+	if (unlikely(total_len == 0 || total_len > PAGE_SIZE ||
+		     pipe_has_watch_queue(pipe) || pipe->fasync_writers))
+		return -1;
+
+	if (smp) {
+		if (unlikely(!mutex_trylock(&pipe->mutex)))
+			return -1;
+		head = smp_load_acquire(&pipe->head);
+	} else {
+		if (unlikely(atomic_long_read(&pipe->mutex.owner) != 0UL))
+			return -1;
+		head = pipe->head;
+	}
+
+	tail = pipe->tail;
+	if (unlikely(pipe_empty(head, tail)))
+		goto out_fail;
+
+	buf = pipe_buf(pipe, tail);
+	if (unlikely(buf->ops != &anon_pipe_buf_ops ||
+		     (buf->flags & (PIPE_BUF_FLAG_WHOLE | PIPE_BUF_FLAG_PACKET)) ||
+		     (buf->len < total_len && !pipe_empty(head, tail + 1))))
+		goto out_fail;
+
+	chars = min_t(size_t, buf->len, total_len);
+	if (buf->len == chars) {
+		if (likely(page_count(buf->page) == 1)) {
+			if (!pipe->tmp_page[0])
+				free_slot = 0;
+			else if (!pipe->tmp_page[1])
+				free_slot = 1;
+		}
+		if (unlikely(free_slot < 0))
+			goto out_fail;
+		if (unlikely(pipe_full(head, tail, pipe->max_usage) &&
+			     wq_has_sleeper(&pipe->wr_wait)))
+			goto out_fail;
+	}
+
+	if (unlikely(raw_copy_to_user(ubuf,
+				      (char *)page_address(buf->page) + buf->offset,
+				      chars)))
+		goto out_fail;
+
+	buf->offset += chars;
+	buf->len -= chars;
+	if (!buf->len) {
+		pipe->tmp_page[free_slot] = buf->page;
+		buf->ops = NULL;
+		if (smp)
+			smp_store_release(&pipe->tail, tail + 1);
+		else
+			pipe->tail = tail + 1;
+	}
+
+	if (smp)
+		mutex_unlock(&pipe->mutex);
+	return (long)chars;
+
+out_fail:
+	if (smp)
+		mutex_unlock(&pipe->mutex);
+	return -1;
+}
+
+long anon_pipe_try_write_leaf(struct file *filp, const char __user *ubuf,
+			      size_t total_len)
+{
+	struct pipe_inode_info *pipe = filp->private_data;
+	const bool smp = get_current_smp_active() != 0;
+	unsigned int head, tail;
+	bool was_empty;
+	struct pipe_buffer *buf;
+	struct page *page;
+
+	if (unlikely(total_len == 0 || total_len > PAGE_SIZE ||
+		     pipe_has_watch_queue(pipe) || is_packetized(filp) ||
+		     pipe->fasync_readers))
+		return -1;
+
+	if (smp) {
+		if (unlikely(!mutex_trylock(&pipe->mutex)))
+			return -1;
+	} else {
+		if (unlikely(atomic_long_read(&pipe->mutex.owner) != 0UL))
+			return -1;
+	}
+
+	if (unlikely(!pipe->readers))
+		goto out_fail;
+
+	head = pipe->head;
+	tail = pipe->tail;
+	was_empty = pipe_empty(head, tail);
+	if (unlikely((was_empty || pipe->poll_usage) &&
+		     wq_has_sleeper(&pipe->rd_wait)))
+		goto out_fail;
+
+	if (!was_empty) {
+		buf = pipe_buf(pipe, head - 1);
+		unsigned int offset = buf->offset + buf->len;
+
+		if (buf->ops == &anon_pipe_buf_ops &&
+		    (buf->flags & PIPE_BUF_FLAG_CAN_MERGE) &&
+		    offset + total_len <= PAGE_SIZE) {
+			if (unlikely(raw_copy_from_user(
+					(char *)page_address(buf->page) + offset,
+					ubuf, total_len)))
+				goto out_fail;
+			buf->len += total_len;
+			if (smp)
+				mutex_unlock(&pipe->mutex);
+			return (long)total_len;
+		}
+	}
+
+	if (unlikely(pipe_full(head, tail, pipe->max_usage)))
+		goto out_fail;
+
+	int page_slot = -1;
+	if (pipe->tmp_page[0]) {
+		page = pipe->tmp_page[0];
+		page_slot = 0;
+	} else if (pipe->tmp_page[1]) {
+		page = pipe->tmp_page[1];
+		page_slot = 1;
+	} else {
+		goto out_fail;
+	}
+
+	if (unlikely(raw_copy_from_user(page_address(page), ubuf, total_len)))
+		goto out_fail;
+
+	pipe->tmp_page[page_slot] = NULL;
+	buf = pipe_buf(pipe, head);
+	buf->page = page;
+	buf->ops = &anon_pipe_buf_ops;
+	buf->offset = 0;
+	buf->flags = PIPE_BUF_FLAG_CAN_MERGE;
+	buf->len = total_len;
+	if (smp)
+		smp_store_release(&pipe->head, head + 1);
+	else
+		pipe->head = head + 1;
+
+	if (smp)
+		mutex_unlock(&pipe->mutex);
+	return (long)total_len;
+
+out_fail:
+	if (smp)
+		mutex_unlock(&pipe->mutex);
+	return -1;
 }
 #endif
 

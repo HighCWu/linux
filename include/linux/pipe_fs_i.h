@@ -342,6 +342,10 @@ bool anon_pipe_try_read_direct(struct file *filp, char __user *ubuf,
 			       size_t total_len, ssize_t *ret_out);
 bool anon_pipe_try_write_direct(struct file *filp, const char __user *ubuf,
 				size_t total_len, ssize_t *ret_out);
+long anon_pipe_try_read_leaf(struct file *filp, char __user *ubuf,
+			     size_t total_len);
+long anon_pipe_try_write_leaf(struct file *filp, const char __user *ubuf,
+			      size_t total_len);
 #endif
 
 #endif
