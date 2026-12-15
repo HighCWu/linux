@@ -787,23 +787,6 @@ static noinline long wasm_syscall_direct_body(long nr, unsigned long arg0,
 		if (!wasm_try_fast3(nr, arg0, arg1, arg2, &ret))
 			ret = wasm_syscall_slow(nr, arg0, arg1, arg2, 0, 0, 0);
 	} else if (nr == WASM_FAST_CLOCK_GETTIME_NR) {
-		if (arg0 == CLOCK_MONOTONIC && arg1 != 0) {
-			s64 ns = wasm_vdso_clock_mono_ns();
-
-			if (ns >= 0) {
-				struct __kernel_timespec ts;
-
-				ts.tv_sec = (u64)ns / NSEC_PER_SEC;
-				ts.tv_nsec = (u64)ns % NSEC_PER_SEC;
-				if (wasm_user_write((void __user *)arg1, &ts,
-						    sizeof(ts)) == 0) {
-					set_direct_syscall_flags(
-						get_direct_syscall_flags() &
-						~1u);
-					return 0;
-				}
-			}
-		}
 		if (!wasm_try_fast3(nr, arg0, arg1, arg2, &ret))
 			ret = wasm_syscall_slow(nr, arg0, arg1, arg2, 0, 0, 0);
 	} else if (nr == __NR_gettid) {
@@ -837,6 +820,19 @@ wasm_syscall_direct_v2(long nr, unsigned long arg0, unsigned long arg1,
 
 		if (likely(ret >= 0))
 			return ret;
+	} else if (nr == WASM_FAST_CLOCK_GETTIME_NR && arg0 == CLOCK_MONOTONIC &&
+		   arg1 != 0) {
+		s64 ns = wasm_vdso_clock_mono_ns();
+
+		if (likely(ns >= 0)) {
+			struct __kernel_timespec ts;
+
+			ts.tv_sec = (u64)ns / NSEC_PER_SEC;
+			ts.tv_nsec = (u64)ns % NSEC_PER_SEC;
+			if (likely(wasm_user_write((void __user *)arg1, &ts,
+						   sizeof(ts)) == 0))
+				return 0;
+		}
 	}
 
 	set_direct_syscall_saved_sp(get_stack_pointer());
