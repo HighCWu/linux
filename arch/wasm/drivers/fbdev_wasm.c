@@ -13,9 +13,12 @@
 #include <asm/smp.h>
 #include <asm/wasm_imports.h>
 
-#define WASMFB_WIDTH  640U
-#define WASMFB_HEIGHT 480U
-#define WASMFB_BPP    32U
+#define WASMFB_WIDTH      640U
+#define WASMFB_HEIGHT     480U
+#define WASMFB_MAX_WIDTH  1920U
+#define WASMFB_MAX_HEIGHT 1080U
+#define WASMFB_MAX_BYTES  (16U * 1024U * 1024U)
+#define WASMFB_BPP        32U
 
 struct wasmfb_register_req {
 	void *fb_addr;
@@ -79,8 +82,15 @@ static ssize_t wasmfb_write(struct fb_info *info, const char __user *buf,
 static int wasmfb_check_var(struct fb_var_screeninfo *var,
 			    struct fb_info *info)
 {
-	if (var->xres != info->var.xres || var->yres != info->var.yres ||
+	u64 size;
+
+	if (var->xres < 64 || var->yres < 64 ||
+	    var->xres > WASMFB_MAX_WIDTH || var->yres > WASMFB_MAX_HEIGHT ||
 	    var->bits_per_pixel != WASMFB_BPP)
+		return -EINVAL;
+
+	size = (u64)var->xres * (WASMFB_BPP / 8) * var->yres;
+	if (size > WASMFB_MAX_BYTES)
 		return -EINVAL;
 
 	var->xres_virtual = var->xres;
@@ -100,8 +110,40 @@ static int wasmfb_check_var(struct fb_var_screeninfo *var,
 
 static int wasmfb_set_par(struct fb_info *info)
 {
-	info->fix.line_length = info->var.xres * (WASMFB_BPP / 8);
+	u32 stride = info->var.xres * (WASMFB_BPP / 8);
+	size_t new_size = PAGE_ALIGN((size_t)stride * info->var.yres);
+
+	if (new_size != info->screen_size) {
+		void *new_mem = vzalloc(new_size);
+		struct wasmfb_register_req reg_req;
+
+		if (!new_mem)
+			return -ENOMEM;
+
+		vfree(info->screen_buffer);
+		info->screen_buffer = new_mem;
+		info->screen_size = new_size;
+		info->fix.smem_start = (unsigned long)new_mem;
+		info->fix.smem_len = new_size;
+
+		reg_req.fb_addr = new_mem;
+		reg_req.width = info->var.xres;
+		reg_req.height = info->var.yres;
+		reg_req.stride = stride;
+		reg_req.bpp = WASMFB_BPP;
+		atomic_set(&reg_req.done, 0);
+		wasm_kernel_run_on_main(wasmfb_register_on_main, &reg_req);
+		while (!atomic_read_acquire(&reg_req.done))
+			cpu_relax();
+	}
+
+	info->fix.line_length = stride;
 	return 0;
+}
+
+static int wasmfb_mmap(struct fb_info *info, struct vm_area_struct *vma)
+{
+	return remap_vmalloc_range(vma, info->screen_buffer, vma->vm_pgoff);
 }
 
 static int wasmfb_setcolreg(u_int regno, u_int red, u_int green, u_int blue,
@@ -137,6 +179,7 @@ static const struct fb_ops wasmfb_ops = {
 	.fb_set_par	= wasmfb_set_par,
 	.fb_setcolreg	= wasmfb_setcolreg,
 	.fb_pan_display	= wasmfb_pan_display,
+	.fb_mmap	= wasmfb_mmap,
 	__FB_DEFAULT_SYSMEM_OPS_DRAW,
 };
 
