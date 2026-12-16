@@ -30,7 +30,7 @@ static void stream_producer_check(void)
 {
 	assert(task.info.mmap_callbacks && task.info.mmap_callbacks->reading);
 	if (cancel_during_read) {
-		wasm_abort_file_mmap_v1();
+		wasm_abort_file_mmap();
 		/* Producer has not returned. It still owns staging and its file,
 		 * even though cancellation has closed publication admission.
 		 */

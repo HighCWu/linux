@@ -74,9 +74,9 @@ void wasm_mmap_copy_abort_task(struct task_struct *task)
  * Called before the bridge rethrows a callback exception, while this task
  * still owns its CPU. A callback's exit instead cleans in exit_thread(). */
 #ifdef __wasm__
-__attribute__((export_name("abort_file_mmap_v1")))
+__attribute__((export_name("abort_file_mmap")))
 #endif
-void wasm_abort_file_mmap_v1(void)
+void wasm_abort_file_mmap(void)
 {
 	struct thread_info *info = task_thread_info(current);
 	struct wasm_mmap_callback *callback = info->mmap_callbacks;
@@ -215,7 +215,7 @@ static long copy_file(struct file *file, unsigned long length,
 #ifdef CONFIG_WASM_MMAP_COPY_TEST
 	atomic_inc(&copy_callback_attempts);
 #endif
-	result = wasm_user_mmap_init_v1_map(rounded, staging, count);
+	result = wasm_user_mmap_init_map(rounded, staging, count);
 	info->mmap_callbacks = callback->next;
 	release_callback(callback);
 	return result;
@@ -243,9 +243,9 @@ long wasm_mmap_copy_file(struct file *file, unsigned long length,
  * until every synchronous kernel_read has returned. No fd is re-looked up.
  */
 #ifdef __wasm__
-__attribute__((export_name("populate_file_mmap_v1")))
+__attribute__((export_name("populate_file_mmap")))
 #endif
-int wasm_populate_file_mmap_v1(void __user *destination, unsigned long rounded)
+int wasm_populate_file_mmap(void __user *destination, unsigned long rounded)
 {
 	struct wasm_mmap_callback *callback =
 		task_thread_info(current)->mmap_callbacks;
@@ -326,7 +326,7 @@ static long stream_file(struct file *file, unsigned long rounded, u64 offset)
 #ifdef CONFIG_WASM_MMAP_COPY_TEST
 		atomic_inc(&copy_callback_attempts);
 #endif
-		result = wasm_user_mmap_stream_v1_map(rounded);
+		result = wasm_user_mmap_stream_map(rounded);
 	}
 	info->mmap_callbacks = callback->next;
 	release_callback(callback);
@@ -376,7 +376,7 @@ long wasm_mmap_file(unsigned long addr, unsigned long length,
 	if (length > ULONG_MAX - (PAGE_SIZE - 1))
 		return -ENOMEM;
 #ifdef CONFIG_WASM_FILE_MMAP_STREAM
-	stream = wasm_user_mmap_stream_v1_capabilities() & 1;
+	stream = wasm_user_mmap_stream_capabilities() & 1;
 #endif
 	if (!stream && length > 2 * PAGE_SIZE)
 		return -ENOMEM;
@@ -410,7 +410,7 @@ long wasm_mmap_file(unsigned long addr, unsigned long length,
 	result = -EOPNOTSUPP;
 	/* Old modules must fail before staging allocation or any VFS read.
 	 * Bit 0 describes initialized private-copy execution, not file admission. */
-	if (!(wasm_user_mmap_init_v1_capabilities() & 1))
+	if (!(wasm_user_mmap_init_capabilities() & 1))
 		goto put;
 	result = security_mmap_file(file, prot, flags);
 	if (result)

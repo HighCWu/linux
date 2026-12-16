@@ -99,7 +99,7 @@ struct task_struct *get_current_task_on(int cpu)
 	return current_tasks[cpu];
 }
 
-__attribute__((export_name("direct_syscall_set_flag_bit_v1"))) void
+__attribute__((export_name("direct_syscall_set_flag_bit"))) void
 wasm_direct_syscall_set_flag_bit(u32 mask, int set)
 {
 	u32 flags = get_direct_syscall_flags();
@@ -113,19 +113,19 @@ wasm_direct_syscall_set_flag_bit(u32 mask, int set)
 		set_current_worker_checkpoint_unjoined(set ? 0u : 1u);
 }
 
-__attribute__((export_name("direct_syscall_get_flags_v1"))) u32
+__attribute__((export_name("direct_syscall_get_flags"))) u32
 wasm_direct_syscall_get_flags(void)
 {
 	return get_direct_syscall_flags();
 }
 
-__attribute__((export_name("direct_syscall_set_refresh_gettid_v1"))) void
+__attribute__((export_name("direct_syscall_set_refresh_gettid"))) void
 wasm_direct_syscall_set_refresh_gettid(u32 val)
 {
 	set_direct_syscall_refresh_gettid(val);
 }
 
-__attribute__((export_name("direct_syscall_recover_v1"))) int
+__attribute__((export_name("direct_syscall_recover"))) int
 wasm_direct_syscall_recover(void)
 {
 	u32 flags = get_direct_syscall_flags();

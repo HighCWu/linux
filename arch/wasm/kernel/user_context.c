@@ -32,8 +32,8 @@ void noinstr wasm_set_user_context(bool user)
  * saves the old phase across callbacks and restores it even on a user SjLj.
  * A dead task must never be re-entered to perform such restoration.
  */
-__attribute__((export_name("user_context_v1"))) noinstr int
-wasm_user_context_v1(unsigned int mode)
+__attribute__((export_name("user_context"))) noinstr int
+wasm_user_context(unsigned int mode)
 {
 	unsigned int previous = current_thread_info()->in_user_context;
 
@@ -65,7 +65,7 @@ int noinstr wasm_run_user_signal(uintptr_t trampoline, uintptr_t fn, u32 sig,
 	int result;
 
 	wasm_set_user_context(true);
-	result = wasm_user_signal_v1_call_handler(trampoline, fn, sig, sp,
+	result = wasm_user_signal_call_handler(trampoline, fn, sig, sp,
 						base, size, flags);
 	wasm_set_user_context(false);
 	raw_local_irq_restore(irqflags);
@@ -79,7 +79,7 @@ void __init wasm_check_user_context_abi(void)
 	 * Missing imports reject old hosts at instantiation, before any boot.
 	 * A host which supplies an incompatible version must not enable EQS.
 	 */
-	if (wasm_user_context_v1_abi() != 1)
+	if (wasm_user_context_abi() != 1)
 		panic("Wasm user context execution ABI mismatch\n");
 #endif
 }

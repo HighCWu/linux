@@ -40,7 +40,7 @@
 static long wasm_mincore_query(unsigned long start, unsigned long pages,
 			       unsigned char *vec)
 {
-	long resident = wasm_user_mmap_query_v1_span(start, pages);
+	long resident = wasm_user_mmap_query_span(start, pages);
 
 	if (!resident)
 		return -ENOMEM;
@@ -208,7 +208,7 @@ static noinline long wasm_syscall_body(long nr, unsigned long arg0,
 		local_irq_enable();
 		if (unlikely(current->ptrace ||
 			     (READ_ONCE(ti->syscall_work) & SYSCALL_WORK_EXIT))) {
-			sp_error = wasm_user_signal_v1_stack_pointer(&sp);
+			sp_error = wasm_user_signal_stack_pointer(&sp);
 			regs->user_sp = sp;
 			sp_loaded = true;
 		}
@@ -254,7 +254,7 @@ static noinline long wasm_syscall_body(long nr, unsigned long arg0,
 			     (nr == __NR_sigaltstack || current->ptrace ||
 			      (READ_ONCE(ti->syscall_work) &
 			       SYSCALL_WORK_ENTER)))) {
-			sp_error = wasm_user_signal_v1_stack_pointer(&sp);
+			sp_error = wasm_user_signal_stack_pointer(&sp);
 			regs->user_sp = sp;
 			sp_loaded = true;
 		}
@@ -268,7 +268,7 @@ static noinline long wasm_syscall_body(long nr, unsigned long arg0,
 		regs->restart_syscall_nr = -1;
 
 		if (unlikely(!sp_loaded && nr == __NR_sigaltstack)) {
-			sp_error = wasm_user_signal_v1_stack_pointer(&sp);
+			sp_error = wasm_user_signal_stack_pointer(&sp);
 			regs->user_sp = sp;
 			sp_loaded = true;
 		}
@@ -301,7 +301,7 @@ static noinline long wasm_syscall_body(long nr, unsigned long arg0,
 			     (current->ptrace ||
 			      (READ_ONCE(ti->syscall_work) &
 			       SYSCALL_WORK_EXIT)))) {
-			sp_error = wasm_user_signal_v1_stack_pointer(&sp);
+			sp_error = wasm_user_signal_stack_pointer(&sp);
 			regs->user_sp = sp;
 			sp_loaded = true;
 		}
@@ -381,7 +381,7 @@ static noinline long wasm_syscall_finish_slow(struct pt_regs *regs, long nr,
 	local_irq_enable();
 	if (unlikely(current->ptrace ||
 		     (READ_ONCE(ti->syscall_work) & SYSCALL_WORK_EXIT))) {
-		(void)wasm_user_signal_v1_stack_pointer(&sp);
+		(void)wasm_user_signal_stack_pointer(&sp);
 		regs->user_sp = sp;
 	}
 
@@ -593,7 +593,7 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 	return wasm_syscall_slow(nr, arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
-__attribute__((export_name("syscall_fast0_v1"))) noinstr long
+__attribute__((export_name("syscall_fast0"))) noinstr long
 wasm_syscall_fast0(long nr)
 {
 	long ret = wasm_try_fast_leaf0(nr);
@@ -603,7 +603,7 @@ wasm_syscall_fast0(long nr)
 	return wasm_syscall_slow(nr, 0, 0, 0, 0, 0, 0);
 }
 
-__attribute__((export_name("syscall_try_leaf0_v1"))) noinstr long
+__attribute__((export_name("syscall_try_leaf0"))) noinstr long
 wasm_syscall_try_leaf0(long nr)
 {
 	return wasm_try_fast_leaf0(nr);
@@ -712,7 +712,7 @@ static noinline long wasm_try_fast_rw(long nr, unsigned long fd,
 	return ret;
 }
 
-__attribute__((export_name("syscall_fast3_v1"))) noinstr long
+__attribute__((export_name("syscall_fast3"))) noinstr long
 wasm_syscall_fast3(long nr, unsigned long arg0, unsigned long arg1,
 		   unsigned long arg2)
 {
@@ -728,7 +728,7 @@ wasm_syscall_fast3(long nr, unsigned long arg0, unsigned long arg1,
 	return wasm_syscall_slow(nr, arg0, arg1, arg2, 0, 0, 0);
 }
 
-__attribute__((export_name("vdso_clock_mono_ns_v1"))) noinstr s64
+__attribute__((export_name("vdso_clock_mono_ns"))) noinstr s64
 wasm_vdso_clock_mono_ns(void)
 {
 	struct thread_info *ti;
@@ -778,7 +778,7 @@ static noinline long wasm_syscall_direct_body(long nr, unsigned long arg0,
 		      nr == __NR_execveat || nr == 244 ||
 		      (nr == __NR_gettid &&
 		       get_direct_syscall_refresh_gettid()))))
-		return wasm_user_syscall_v1_slow(nr, arg0, arg1, arg2, arg3,
+		return wasm_user_syscall_slow(nr, arg0, arg1, arg2, arg3,
 						 arg4, arg5);
 
 	set_direct_syscall_flags(get_direct_syscall_flags() | 1u);
@@ -801,13 +801,13 @@ static noinline long wasm_syscall_direct_body(long nr, unsigned long arg0,
 	return ret;
 }
 
-__attribute__((export_name("syscall_direct_v2"))) noinstr long
-wasm_syscall_direct_v2(long nr, unsigned long arg0, unsigned long arg1,
+__attribute__((export_name("syscall_direct"))) noinstr long
+wasm_syscall_direct(long nr, unsigned long arg0, unsigned long arg1,
 		       unsigned long arg2, unsigned long arg3,
 		       unsigned long arg4, unsigned long arg5)
 {
 	if (unlikely(get_direct_syscall_flags() != 0))
-		return wasm_user_syscall_v1_slow(nr, arg0, arg1, arg2, arg3,
+		return wasm_user_syscall_slow(nr, arg0, arg1, arg2, arg3,
 						 arg4, arg5);
 
 	if (likely((unsigned long)(nr - __NR_getpid) <= 1)) {
@@ -848,8 +848,8 @@ wasm_syscall_direct_v2(long nr, unsigned long arg0, unsigned long arg1,
  * In particular, do not manufacture a gettid syscall: that would add seccomp
  * and ptrace events to ordinary computation and kill strict-seccomp tasks.
  */
-__attribute__((export_name("user_poll_v1"))) noinstr int
-wasm_user_poll_v1(void)
+__attribute__((export_name("user_poll"))) noinstr int
+wasm_user_poll(void)
 {
 	struct pt_regs *regs = current_pt_regs();
 	struct pt_regs saved;
@@ -866,7 +866,7 @@ wasm_user_poll_v1(void)
 	regs->syscall_nr = -1;
 	regs->restart_syscall_nr = -1;
 	regs->syscall_return = 0;
-	error = wasm_user_signal_v1_stack_pointer(&sp);
+	error = wasm_user_signal_stack_pointer(&sp);
 	regs->user_sp = sp;
 	if (!error) {
 		/* Like a syscall entry, this proves a user quiescent state, but
@@ -889,7 +889,7 @@ wasm_user_poll_v1(void)
 }
 
 /* Private maintenance boundary for compiler polls inside loader-critical
- * user operations. Unlike user_poll_v1(), this must not inspect the user
+ * user operations. Unlike user_poll(), this must not inspect the user
  * stack or run any user return work: a loader may have temporarily changed
  * tables and is not a safe point for signal delivery. It only lets RCU,
  * clockevent timers, and cooperative scheduling make progress. */
@@ -942,24 +942,17 @@ static noinstr int wasm_user_maintenance(u32 flags)
 	return 0;
 }
 
-/* The original zero-argument entry retains full scheduling semantics. */
-__attribute__((export_name("user_maintenance_v1"))) noinstr int
-wasm_user_maintenance_v1(void)
-{
-	return wasm_user_maintenance(WASM_USER_MAINTENANCE_ALLOW_SCHEDULE);
-}
-
 /* Compiler/Worker-only maintenance selector: bit 0 permits schedule(). */
-__attribute__((export_name("user_maintenance_v2"))) noinstr int
-wasm_user_maintenance_v2(int flags)
+__attribute__((export_name("user_maintenance"))) noinstr int
+wasm_user_maintenance_entry(int flags)
 {
 	return wasm_user_maintenance((u32)flags);
 }
 
 /* Hosts predating this reviewed nesting contract keep deferring handlers.
  * This private fixed-i32 capability does not alter the Linux syscall ABI. */
-__attribute__((export_name("user_poll_nested_v1"))) noinstr int
-wasm_user_poll_nested_v1(void)
+__attribute__((export_name("user_poll_nested"))) noinstr int
+wasm_user_poll_nested(void)
 {
 	return 1;
 }
@@ -971,8 +964,8 @@ wasm_user_poll_nested_v1(void)
  */
 static DEFINE_PER_CPU(unsigned int, wasm_poll_skip_count);
 
-__attribute__((export_name("user_poll_needed_v1"))) noinstr int
-wasm_user_poll_needed_v1(void)
+__attribute__((export_name("user_poll_needed"))) noinstr int
+wasm_user_poll_needed(void)
 {
 	struct mm_struct *mm;
 	unsigned int skips;
@@ -987,7 +980,7 @@ wasm_user_poll_needed_v1(void)
 	mm = current->mm;
 	if (mm && atomic_read(&mm->context.remote.state) != WASM_REMOTE_IDLE)
 		return 1;
-	/* Periodically enter user_poll_v1 so clockevent timers and RCU
+	/* Periodically enter user_poll so clockevent timers and RCU
 	 * quiescent states stay responsive even in syscall-free loops. */
 	skips = __this_cpu_inc_return(wasm_poll_skip_count);
 	if ((skips & 31U) == 0)
@@ -1085,14 +1078,14 @@ void wasm_note_vfs_modify_range(const struct inode *inode, loff_t pos, size_t le
 	atomic_set_release(&slot->write_lock, 0);
 }
 
-__attribute__((export_name("vfs_write_seq_v1"))) noinstr s64
-wasm_vfs_write_seq_v1(void)
+__attribute__((export_name("vfs_write_seq"))) noinstr s64
+wasm_vfs_write_seq(void)
 {
 	return atomic64_read(&wasm_vfs_write_seq);
 }
 
-__attribute__((export_name("vfs_ino_write_seq_v1"))) noinstr s64
-wasm_vfs_ino_write_seq_v1(s64 ino)
+__attribute__((export_name("vfs_ino_write_seq"))) noinstr s64
+wasm_vfs_ino_write_seq(s64 ino)
 {
 	struct wasm_vfs_ino_slot *slot = &wasm_vfs_ino_table[wasm_vfs_ino_bucket((u64)ino)];
 	int g1 = atomic_read(&slot->gen);
@@ -1108,8 +1101,8 @@ wasm_vfs_ino_write_seq_v1(s64 ino)
 	return seq;
 }
 
-__attribute__((export_name("vfs_ino_dirty_span_v1"))) noinstr s64
-wasm_vfs_ino_dirty_span_v1(s64 ino, s64 since_seq)
+__attribute__((export_name("vfs_ino_dirty_span"))) noinstr s64
+wasm_vfs_ino_dirty_span(s64 ino, s64 since_seq)
 {
 	struct wasm_vfs_ino_slot *slot = &wasm_vfs_ino_table[wasm_vfs_ino_bucket((u64)ino)];
 	int g1 = atomic_read(&slot->gen);
@@ -1144,8 +1137,8 @@ SYSCALL_DEFINE0(wasm_shm_unavailable)
  * rejecting arguments, or starting a continuation. The ordinary kernel entry
  * then performs ptrace/seccomp handling; the host does not implement policy.
  */
-__attribute__((export_name("seccomp_strict_v1"))) int
-wasm_seccomp_strict_v1(void)
+__attribute__((export_name("seccomp_strict"))) int
+wasm_seccomp_strict(void)
 {
 #ifdef CONFIG_SECCOMP
 	return READ_ONCE(current->seccomp.mode) == SECCOMP_MODE_STRICT;
@@ -1157,14 +1150,14 @@ wasm_seccomp_strict_v1(void)
 /* Private execution boundary: a user allocator can re-enter a live kernel
  * callback. Restore its caller's IRQ state before resuming that callback,
  * not after the outer syscall has already performed post-callback cleanup. */
-__attribute__((export_name("callback_irq_save_v1"))) unsigned int
-wasm_callback_irq_save_v1(void)
+__attribute__((export_name("callback_irq_save"))) unsigned int
+wasm_callback_irq_save(void)
 {
 	return (unsigned int)arch_local_save_flags();
 }
 
-__attribute__((export_name("callback_irq_restore_v1"))) void
-wasm_callback_irq_restore_v1(unsigned int flags)
+__attribute__((export_name("callback_irq_restore"))) void
+wasm_callback_irq_restore(unsigned int flags)
 {
 	unsigned long irqflags = flags;
 
@@ -1186,13 +1179,13 @@ SYSCALL_DEFINE1(wasm_brk, unsigned long, requested)
 	/* No kernel lock may span a user callback: mutex wakeups and signals
 	 * can re-enter Linux. Layout is immutable; the allocator's own state
 	 * mutex serializes the monotonic break and its memory.grow operation. */
-	error = wasm_user_brk_v1_layout(layout);
+	error = wasm_user_brk_layout(layout);
 	if (error)
 		return error;
 	if (layout[0] > TASK_SIZE || layout[2] > layout[0] ||
 	    layout[1] > layout[2] || !layout[0])
 		return -EFAULT;
-	old = wasm_user_brk_v1_update(0);
+	old = wasm_user_brk_update(0);
 	if (old < layout[0] || old > TASK_SIZE)
 		return -EFAULT;
 	result = old;
@@ -1209,7 +1202,7 @@ SYSCALL_DEFINE1(wasm_brk, unsigned long, requested)
 	pages = requested / PAGE_SIZE + !!(requested % PAGE_SIZE);
 	if (limit != RLIM_INFINITY && pages > limit / PAGE_SIZE)
 		goto out;
-	updated = wasm_user_brk_v1_update(requested);
+	updated = wasm_user_brk_update(requested);
 	if (updated < old || updated > TASK_SIZE)
 		return -EFAULT;
 	result = updated;
@@ -1294,14 +1287,14 @@ SYSCALL_DEFINE6(wasm_mmap, unsigned long, addr, size_t, len, unsigned long, prot
 	    (addr >= TASK_SIZE || ALIGN(len, PAGE_SIZE) > TASK_SIZE - addr))
 		return -ENOMEM;
 	if ((flags & MAP_FIXED) && !(flags & MAP_FIXED_NOREPLACE))
-		return wasm_user_v2_mmap_fixed(addr, ALIGN(len, PAGE_SIZE));
+		return wasm_user_mmap_fixed(addr, ALIGN(len, PAGE_SIZE));
 	/* NOREPLACE takes priority even when the caller also supplies FIXED.
 	 * Normalize advisory bits and ignored anonymous fd/offset for old allocators. */
 	flags &= ~(MAP_FIXED | advisory_flags);
 	fd = -1;
 	pgoff = 0;
 
-	return wasm_user_v2_mmap(addr, ALIGN(len, PAGE_SIZE), prot, flags, fd,
+	return wasm_user_mmap(addr, ALIGN(len, PAGE_SIZE), prot, flags, fd,
 				 pgoff);
 }
 
@@ -1340,16 +1333,16 @@ SYSCALL_DEFINE5(wasm_mremap, unsigned long, addr, unsigned long, old_len,
 		if (new_addr < end && addr < new_addr + new_rounded)
 			return -EINVAL;
 		if (flags & MREMAP_DONTUNMAP)
-			return wasm_user_v2_mremap_dontunmap(addr, old_rounded,
+			return wasm_user_mremap_dontunmap(addr, old_rounded,
 							     new_rounded, flags,
 							     new_addr);
-		return wasm_user_v2_mremap_fixed(addr, old_rounded, new_rounded, new_addr);
+		return wasm_user_mremap_fixed(addr, old_rounded, new_rounded, new_addr);
 	}
 	if (flags & MREMAP_DONTUNMAP)
-		return wasm_user_v2_mremap_dontunmap(addr, old_rounded,
+		return wasm_user_mremap_dontunmap(addr, old_rounded,
 							     new_rounded, flags,
 							     new_addr);
-	return wasm_user_v2_mremap(addr, old_rounded, new_rounded, flags);
+	return wasm_user_mremap(addr, old_rounded, new_rounded, flags);
 }
 
 /* No VMA or file writeback is invented here. All supported direct mappings
@@ -1368,7 +1361,7 @@ SYSCALL_DEFINE3(wasm_msync, unsigned long, addr, size_t, len, int, flags)
 	rounded &= PAGE_MASK;
 	if (check_add_overflow(addr, rounded, &end) || end > TASK_SIZE)
 		return -ENOMEM;
-	return wasm_user_v2_msync(addr, rounded, flags);
+	return wasm_user_msync(addr, rounded, flags);
 }
 
 /* These hints apply only to registered direct mappings. DONTNEED and FREE
@@ -1390,7 +1383,7 @@ SYSCALL_DEFINE3(wasm_madvise, unsigned long, addr, size_t, len, int, advice)
 		return -EINVAL;
 	if (end > TASK_SIZE)
 		return -ENOMEM;
-	return wasm_user_v2_madvise(addr, rounded, advice);
+	return wasm_user_madvise(addr, rounded, advice);
 }
 
 SYSCALL_DEFINE2(wasm_munmap, unsigned long, addr, size_t, len)
@@ -1425,7 +1418,7 @@ SYSCALL_DEFINE1(wasm_mmap_copy_test, unsigned long, length)
 		return -ENOMEM;
 	for (i = 0; i < length; i++)
 		staging[i] = (u8)(i * 37 + 11);
-	result = wasm_user_mmap_init_v1_map(rounded, staging, length);
+	result = wasm_user_mmap_init_map(rounded, staging, length);
 	kfree(staging);
 	return result;
 }

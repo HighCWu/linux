@@ -309,7 +309,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 		    atomic_read(&current->mm->mm_users) != 1 ||
 		    args->stack || args->stack_size || (args->flags & CLONE_SETTLS))
 			return -EOPNOTSUPP;
-		entry = wasm_user_fork_v1_entry();
+		entry = wasm_user_fork_entry();
 		if (!entry)
 			return -EOPNOTSUPP;
 	}

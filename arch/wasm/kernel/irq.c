@@ -249,8 +249,8 @@ trigger_irq_for_cpu(unsigned int cpu, irq_hw_number_t irq)
 /* Wake idle CPU workers so they can recheck their cooperative work source.
  * This is only a notification: it neither queues an IRQ nor changes timers.
  */
-__attribute__((export_name("worker_execution_notify_v1"))) void
-worker_execution_notify_v1(void)
+__attribute__((export_name("worker_execution_notify"))) void
+worker_execution_notify(void)
 {
 	unsigned int cpu;
 

@@ -14,7 +14,7 @@
 #include <string.h>
 #define __user
 static bool stream_enabled, cancel_during_read;
-static int wasm_populate_file_mmap_v1(void *, unsigned long);
+static int wasm_populate_file_mmap(void *, unsigned long);
 static void stream_producer_check(void);
 static bool access_ok(const void *p, unsigned long length) { return p && length <= 16 * 1024 * 1024; }
 static void wasm_timer_check(void) { }
@@ -82,7 +82,7 @@ static struct file *fget(long fd) {
 	return &file;
 }
 static void fput(struct file *f) { assert(f == &file && pins == 1); pins--; }
-static unsigned int wasm_user_mmap_init_v1_capabilities(void) { return capabilities; }
+static unsigned int wasm_user_mmap_init_capabilities(void) { return capabilities; }
 static int security_mmap_file(struct file *f, unsigned long prot, unsigned long flags) {
 	assert(f == &file && prot && !(prot & ~(PROT_READ | PROT_WRITE)));
 	security_flags = flags;
@@ -119,7 +119,7 @@ static ssize_t kernel_read(struct file *f, void *buffer, size_t length, loff_t *
 	if (fatal_after_read) fatal_pending = true;
 	return length;
 }
-static long wasm_user_mmap_init_v1_map(unsigned long rounded, const void *source, unsigned long length) {
+static long wasm_user_mmap_init_map(unsigned long rounded, const void *source, unsigned long length) {
 	assert(pins == 1 && allocations == 2 && length <= rounded);
 	for (size_t i = 0; i < length; i++) assert(((const u8 *)source)[i] == (u8)((first_offset + i) * 37 + 11));
 	copies++;
@@ -128,26 +128,26 @@ static long wasm_user_mmap_init_v1_map(unsigned long rounded, const void *source
 	return copy_error ? copy_error : 65536;
 }
 #ifdef CONFIG_WASM_FILE_MMAP_STREAM
-static unsigned int wasm_user_mmap_stream_v1_capabilities(void) { return stream_enabled; }
+static unsigned int wasm_user_mmap_stream_capabilities(void) { return stream_enabled; }
 static unsigned long copy_to_user(void *to, const void *from, unsigned long length) {
 	if (copy_error) return length;
 	memcpy(to, from, length);
 	return 0;
 }
-static long wasm_user_mmap_stream_v1_map(unsigned long rounded) {
+static long wasm_user_mmap_stream_map(unsigned long rounded) {
 	assert(pins == 1 && allocations == 2);
 	unsigned char *candidate = calloc(rounded, 1);
 	assert(candidate);
 	bool cancelled = cancel_during_read;
 	copies++;
-	int result = wasm_populate_file_mmap_v1(candidate, rounded);
+	int result = wasm_populate_file_mmap(candidate, rounded);
 	if (!result) {
 		for (unsigned long i = 0; i < rounded; i++)
 			assert(candidate[i] == (i < read_total ? (u8)((first_offset + i) * 37 + 11) : 0));
 	} else if (cancelled || fatal_after_read) {
 		for (unsigned long i = 0; i < rounded; i++) assert(!candidate[i]);
 	}
-	assert(wasm_populate_file_mmap_v1(candidate, rounded) == -EPERM);
+	assert(wasm_populate_file_mmap(candidate, rounded) == -EPERM);
 	free(candidate);
 	return result ? result : 65536;
 }

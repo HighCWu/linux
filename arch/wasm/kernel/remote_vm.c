@@ -67,7 +67,7 @@ int wasm_remote_memory_ready(int id)
 static int wasm_host_remote_copy(struct wasm_remote_slot *slot,
 				struct wasm_remote_request *request)
 {
-	int copied = wasm_remote_memory_v1_copy(slot->host_id,
+	int copied = wasm_remote_memory_copy(slot->host_id,
 		request->user_addr, request->kernel_addr, request->len,
 		request->write);
 
@@ -336,7 +336,7 @@ void wasm_remote_mm_shutdown(struct mm_struct *mm)
 	 * acknowledged registration whose Worker failed before publishing ready.
 	 */
 	if (slot->host_id)
-		wasm_remote_memory_v1_release(slot->host_id);
+		wasm_remote_memory_release(slot->host_id);
 	mutex_unlock(&slot->mutex);
 	wasm_dynamic_file_refs_release(mm);
 }
@@ -359,21 +359,21 @@ struct wasm_dynamic_file {
 #define DYNAMIC_EXPORT(name)
 #endif
 
-DYNAMIC_EXPORT("dynamic_file_pin_abi_v1")
-int wasm_dynamic_file_pin_abi_v1(void)
+DYNAMIC_EXPORT("dynamic_file_pin_abi")
+int wasm_dynamic_file_pin_abi(void)
 {
 	return 1;
 }
 
 /* Internal engine capability for keeping pinned references across mm clone. */
-DYNAMIC_EXPORT("dynamic_file_copy_abi_v1")
-int wasm_dynamic_file_copy_abi_v1(void)
+DYNAMIC_EXPORT("dynamic_file_copy_abi")
+int wasm_dynamic_file_copy_abi(void)
 {
 	return 1;
 }
 
-DYNAMIC_EXPORT("dynamic_file_pin_v1")
-int wasm_dynamic_file_pin_v1(int fd, u64 device, u64 inode)
+DYNAMIC_EXPORT("dynamic_file_pin")
+int wasm_dynamic_file_pin(int fd, u64 device, u64 inode)
 {
 	struct mm_struct *mm = current->mm;
 	struct wasm_dynamic_file *pin;
@@ -428,8 +428,8 @@ int wasm_dynamic_file_pin_v1(int fd, u64 device, u64 inode)
 	return result;
 }
 
-DYNAMIC_EXPORT("dynamic_file_unpin_v1")
-int wasm_dynamic_file_unpin_v1(int id)
+DYNAMIC_EXPORT("dynamic_file_unpin")
+int wasm_dynamic_file_unpin(int id)
 {
 	struct mm_struct *mm = current->mm;
 	struct wasm_dynamic_file **link, *pin = NULL;

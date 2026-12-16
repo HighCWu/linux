@@ -567,7 +567,7 @@ static int wasm_core_collect_segs(struct wasm_core_seg *segs, int max_segs)
 
 		if (!rem_pages)
 			break;
-		span = wasm_user_mmap_query_v1_span((unsigned long)cursor,
+		span = wasm_user_mmap_query_span((unsigned long)cursor,
 						    rem_pages);
 		if (span < 0) {
 			count = 0;

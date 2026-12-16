@@ -9,7 +9,7 @@
 #include <linux/overflow.h>
 #include <linux/uaccess.h>
 
-struct wasm_signal_syscall_v1 {
+struct wasm_signal_syscall {
 	long result;
 	unsigned long flags;
 };
@@ -24,16 +24,16 @@ struct wasm_signal_frame {
 	sigset_t mask;
 	struct wasm_signal_frame *previous;
 	const kernel_siginfo_t *previous_info;
-	struct wasm_signal_syscall_v1 syscall_snapshot;
-	struct wasm_signal_syscall_v1 syscall_override;
+	struct wasm_signal_syscall syscall_snapshot;
+	struct wasm_signal_syscall syscall_override;
 	bool has_syscall_override;
 	unsigned int saved_syscall_nesting;
 };
 
-static struct wasm_signal_syscall_v1
+static struct wasm_signal_syscall
 snapshot_signal_syscall(const struct pt_regs *regs)
 {
-	struct wasm_signal_syscall_v1 snapshot = {};
+	struct wasm_signal_syscall snapshot = {};
 
 	if (regs->syscall_nr >= 0) {
 		snapshot.flags |= WASM_SIGNAL_SYSCALL_VALID;
@@ -100,7 +100,7 @@ static void call_signal_handler(struct ksignal *ksig, struct pt_regs *regs)
 	unsigned long sp = 0, end;
 	u32 callback_flags = (sa->sa_flags & SA_SIGINFO) ? 1 : 0;
 	int failed = 0;
-	int sp_error = wasm_user_signal_v1_stack_pointer(&sp);
+	int sp_error = wasm_user_signal_stack_pointer(&sp);
 
 	/* The public stack object has padding on LP64. Never disclose it. */
 	memset(&frame, 0, sizeof(frame));
@@ -182,8 +182,8 @@ static void call_signal_handler(struct ksignal *ksig, struct pt_regs *regs)
 		force_sigsegv(ksig->sig);
 }
 
-__attribute__((export_name("copy_signal_syscall_v1"))) int
-wasm_copy_active_signal_syscall_v1(struct wasm_signal_syscall_v1 __user *to)
+__attribute__((export_name("copy_signal_syscall"))) int
+wasm_copy_active_signal_syscall(struct wasm_signal_syscall __user *to)
 {
 	const struct wasm_signal_frame *frame =
 		current_thread_info()->active_signal_frame;
@@ -194,14 +194,14 @@ wasm_copy_active_signal_syscall_v1(struct wasm_signal_syscall_v1 __user *to)
 			    sizeof(frame->syscall_snapshot)) ? -EFAULT : 0;
 }
 
-__attribute__((export_name("finish_signal_syscall_v1"))) int
-wasm_finish_active_signal_syscall_v1(
-	const struct wasm_signal_syscall_v1 __user *from)
+__attribute__((export_name("finish_signal_syscall"))) int
+wasm_finish_active_signal_syscall(
+	const struct wasm_signal_syscall __user *from)
 {
 	struct wasm_signal_frame *frame =
 		current_thread_info()->active_signal_frame;
-	struct wasm_signal_syscall_v1 updated;
-	struct wasm_signal_syscall_v1 effective;
+	struct wasm_signal_syscall updated;
+	struct wasm_signal_syscall effective;
 	unsigned long snapshot_flags;
 	unsigned long updated_flags;
 

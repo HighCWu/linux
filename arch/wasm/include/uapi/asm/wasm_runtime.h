@@ -44,7 +44,7 @@
  *       all mutations since @since_seq fall within one 4 KiB page span, or
  *       WASM_VFS_INO_DIRTY_FULL_REFRESH (-1) when a full refresh is required.
  *
- * - wasm_code_arena_v1 (MIT host platform ABI, non-kernel):
+ * - wasm_code_arena (MIT host platform ABI, non-kernel):
  *     Per-Worker JIT code arena lifecycle (create/destroy/publish/release/invoke).
  */
 #define WASM_ABI_EOPNOTSUPP		95
