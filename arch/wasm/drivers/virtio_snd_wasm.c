@@ -10,6 +10,7 @@
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <linux/uio.h>
 #include <linux/virtio.h>
 #include <linux/virtio_config.h>
 #include <linux/virtio_ids.h>
@@ -168,10 +169,10 @@ out_unlock:
 	return err;
 }
 
-static ssize_t wasm_vsnd_write(struct file *filp, const char __user *buf,
-			       size_t count, loff_t *ppos)
+static ssize_t wasm_vsnd_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
-	struct wasm_vsnd_dev *vs = filp->private_data;
+	struct wasm_vsnd_dev *vs = iocb->ki_filp->private_data;
+	size_t count = iov_iter_count(from);
 	size_t done = 0;
 
 	if (count == 0)
@@ -182,6 +183,7 @@ static ssize_t wasm_vsnd_write(struct file *filp, const char __user *buf,
 	mutex_lock(&vs->tx_lock);
 	while (done < count) {
 		size_t chunk = min_t(size_t, count - done, WASM_VSND_TX_CHUNK_BYTES);
+		size_t copied;
 		struct scatterlist out_xfer, out_pcm, in_status;
 		struct scatterlist *sgs[3] = { &out_xfer, &out_pcm, &in_status };
 		int err;
@@ -190,7 +192,8 @@ static ssize_t wasm_vsnd_write(struct file *filp, const char __user *buf,
 			mutex_unlock(&vs->tx_lock);
 			return done ? (ssize_t)done : -ENODEV;
 		}
-		if (copy_from_user(vs->tx_buf, buf + done, chunk)) {
+		copied = copy_from_iter(vs->tx_buf, chunk, from);
+		if (copied == 0) {
 			mutex_unlock(&vs->tx_lock);
 			return done ? (ssize_t)done : -EFAULT;
 		}
@@ -198,7 +201,7 @@ static ssize_t wasm_vsnd_write(struct file *filp, const char __user *buf,
 		vs->tx_xfer.stream_id = cpu_to_le32(0);
 		memset(&vs->tx_status, 0, sizeof(vs->tx_status));
 		sg_init_one(&out_xfer, &vs->tx_xfer, sizeof(vs->tx_xfer));
-		sg_init_one(&out_pcm, vs->tx_buf, chunk);
+		sg_init_one(&out_pcm, vs->tx_buf, copied);
 		sg_init_one(&in_status, &vs->tx_status, sizeof(vs->tx_status));
 
 		reinit_completion(&vs->tx_done);
@@ -215,7 +218,7 @@ static ssize_t wasm_vsnd_write(struct file *filp, const char __user *buf,
 			mutex_unlock(&vs->tx_lock);
 			return done ? (ssize_t)done : -EIO;
 		}
-		done += chunk;
+		done += copied;
 	}
 	mutex_unlock(&vs->tx_lock);
 
@@ -238,7 +241,7 @@ static int wasm_vsnd_release(struct inode *inode, struct file *filp)
 static const struct file_operations wasm_vsnd_fops = {
 	.owner = THIS_MODULE,
 	.open = wasm_vsnd_open,
-	.write = wasm_vsnd_write,
+	.write_iter = wasm_vsnd_write_iter,
 	.release = wasm_vsnd_release,
 	.llseek = noop_llseek,
 };

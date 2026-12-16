@@ -11,6 +11,7 @@
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <linux/uio.h>
 #include <linux/virtio.h>
 #include <linux/virtio_config.h>
 #include <linux/virtio_ids.h>
@@ -108,6 +109,7 @@ static int wasm_vgpu_send_cmd(struct wasm_vgpu_dev *vg, const void *hdr,
 		unsigned int nr_pages = DIV_ROUND_UP(offset_in_page(addr) + payload_len,
 						     PAGE_SIZE);
 		struct scatterlist *sgs[2];
+		struct scatterlist *sg;
 		size_t left = payload_len;
 		const u8 *cur = payload;
 		unsigned int i;
@@ -116,17 +118,19 @@ static int wasm_vgpu_send_cmd(struct wasm_vgpu_dev *vg, const void *hdr,
 		if (err)
 			return err;
 		use_sgt = true;
-		sg_set_buf(&sgt.sgl[0], hdr, hdr_len);
+		sg = sgt.sgl;
+		sg_set_buf(sg, hdr, hdr_len);
 		for (i = 0; i < nr_pages && left > 0; ++i) {
 			unsigned int off = offset_in_page(cur);
 			unsigned int chunk = min_t(size_t, left, PAGE_SIZE - off);
 			struct page *pg = vmalloc_to_page(cur);
 
-			if (!pg) {
+			sg = sg_next(sg);
+			if (!pg || !sg) {
 				sg_free_table(&sgt);
 				return -EFAULT;
 			}
-			sg_set_page(&sgt.sgl[1 + i], pg, chunk, off);
+			sg_set_page(sg, pg, chunk, off);
 			cur += chunk;
 			left -= chunk;
 		}
@@ -192,16 +196,18 @@ static int wasm_vgpu_open(struct inode *inode, struct file *filp)
 	return 0;
 }
 
-static ssize_t wasm_vgpu_write(struct file *filp, const char __user *buf,
-			       size_t count, loff_t *ppos)
+static ssize_t wasm_vgpu_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
-	struct wasm_vgpu_file *f = filp->private_data;
+	struct wasm_vgpu_file *f = iocb->ki_filp->private_data;
 	struct wasm_vgpu_dev *vg = f->vg;
+	size_t count = iov_iter_count(from);
 	u8 *payload;
 	bool alloc_tmp = false;
 	int err;
 
-	if (count == 0 || count > WASM_VGPU_MAX_SUBMIT_BYTES)
+	if (count == 0)
+		return 0;
+	if (count > WASM_VGPU_MAX_SUBMIT_BYTES)
 		return -EINVAL;
 	if (vg->removed)
 		return -ENODEV;
@@ -223,7 +229,7 @@ static ssize_t wasm_vgpu_write(struct file *filp, const char __user *buf,
 		alloc_tmp = true;
 	}
 
-	if (copy_from_user(payload, buf, count)) {
+	if (copy_from_iter(payload, count, from) != count) {
 		if (alloc_tmp)
 			kvfree(payload);
 		mutex_unlock(&vg->lock);
@@ -267,7 +273,7 @@ static int wasm_vgpu_release(struct inode *inode, struct file *filp)
 static const struct file_operations wasm_vgpu_fops = {
 	.owner = THIS_MODULE,
 	.open = wasm_vgpu_open,
-	.write = wasm_vgpu_write,
+	.write_iter = wasm_vgpu_write_iter,
 	.release = wasm_vgpu_release,
 	.llseek = noop_llseek,
 };
