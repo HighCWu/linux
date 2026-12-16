@@ -20,6 +20,13 @@
 #define WASMFB_MAX_BYTES  (16U * 1024U * 1024U)
 #define WASMFB_BPP        32U
 
+struct wasmfb_par {
+	u32 palette[16];
+	u32 width;
+	u32 height;
+	u32 stride;
+};
+
 struct wasmfb_register_req {
 	void *fb_addr;
 	u32 width;
@@ -110,12 +117,16 @@ static int wasmfb_check_var(struct fb_var_screeninfo *var,
 
 static int wasmfb_set_par(struct fb_info *info)
 {
+	struct wasmfb_par *par = info->par;
 	u32 stride = info->var.xres * (WASMFB_BPP / 8);
 	size_t new_size = PAGE_ALIGN((size_t)stride * info->var.yres);
+	bool size_changed = new_size != info->screen_size;
+	bool geom_changed = info->var.xres != par->width ||
+			    info->var.yres != par->height ||
+			    stride != par->stride;
 
-	if (new_size != info->screen_size) {
+	if (size_changed) {
 		void *new_mem = vzalloc(new_size);
-		struct wasmfb_register_req reg_req;
 
 		if (!new_mem)
 			return -ENOMEM;
@@ -125,8 +136,12 @@ static int wasmfb_set_par(struct fb_info *info)
 		info->screen_size = new_size;
 		info->fix.smem_start = (unsigned long)new_mem;
 		info->fix.smem_len = new_size;
+	}
 
-		reg_req.fb_addr = new_mem;
+	if (size_changed || geom_changed) {
+		struct wasmfb_register_req reg_req;
+
+		reg_req.fb_addr = info->screen_buffer;
 		reg_req.width = info->var.xres;
 		reg_req.height = info->var.yres;
 		reg_req.stride = stride;
@@ -135,6 +150,10 @@ static int wasmfb_set_par(struct fb_info *info)
 		wasm_kernel_run_on_main(wasmfb_register_on_main, &reg_req);
 		while (!atomic_read_acquire(&reg_req.done))
 			cpu_relax();
+
+		par->width = info->var.xres;
+		par->height = info->var.yres;
+		par->stride = stride;
 	}
 
 	info->fix.line_length = stride;
@@ -188,23 +207,26 @@ static int wasmfb_probe(struct platform_device *pdev)
 	u32 stride = WASMFB_WIDTH * (WASMFB_BPP / 8);
 	size_t fb_size = PAGE_ALIGN((size_t)stride * WASMFB_HEIGHT);
 	struct wasmfb_register_req reg_req;
+	struct wasmfb_par *par;
 	struct fb_info *info;
 	void *videomemory;
-	u32 *palette;
 	int ret;
 
 	videomemory = vzalloc(fb_size);
 	if (!videomemory)
 		return -ENOMEM;
 
-	info = framebuffer_alloc(sizeof(u32) * 16, &pdev->dev);
+	info = framebuffer_alloc(sizeof(*par), &pdev->dev);
 	if (!info) {
 		ret = -ENOMEM;
 		goto err_vfree;
 	}
 
-	palette = info->par;
-	info->pseudo_palette = palette;
+	par = info->par;
+	par->width = WASMFB_WIDTH;
+	par->height = WASMFB_HEIGHT;
+	par->stride = stride;
+	info->pseudo_palette = par->palette;
 	info->screen_buffer = videomemory;
 	info->screen_size = fb_size;
 	info->fbops = &wasmfb_ops;

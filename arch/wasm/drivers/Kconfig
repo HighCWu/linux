@@ -11,3 +11,17 @@ config FB_WASM
 	help
 	  This driver provides a linear framebuffer (/dev/fb0) in kernel
 	  memory and notifies the WebAssembly host on display updates.
+
+config VIRTIO_GPU_WASM
+	tristate "WebAssembly VirtIO GPU render node (/dev/dri/renderD128)"
+	depends on VIRTIO_WASM
+	help
+	  This driver exposes a lightweight character device at
+	  /dev/dri/renderD128 backed by the WebAssembly virtio-gpu device.
+
+config VIRTIO_SND_WASM
+	tristate "WebAssembly VirtIO Sound PCM playback (/dev/snd/pcmC0D0p)"
+	depends on VIRTIO_WASM
+	help
+	  This driver exposes a lightweight PCM playback character device at
+	  /dev/snd/pcmC0D0p backed by the WebAssembly virtio-snd device.
