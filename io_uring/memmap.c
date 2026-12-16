@@ -542,8 +542,8 @@ long wasm_io_uring_mmap(unsigned long addr, size_t len, unsigned long prot,
 		goto out_fput;
 	}
 
-	ret = wasm_user_v2_mmap(0, aligned_len, PROT_READ | PROT_WRITE,
-				MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	ret = wasm_user_mmap(0, aligned_len, PROT_READ | PROT_WRITE,
+			     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (IS_ERR_VALUE((unsigned long)ret)) {
 		mutex_unlock(&ctx->mmap_lock);
 		goto out_fput;

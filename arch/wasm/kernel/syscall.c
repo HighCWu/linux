@@ -1079,7 +1079,7 @@ void wasm_note_vfs_modify_range(const struct inode *inode, loff_t pos, size_t le
 }
 
 __attribute__((export_name("vfs_write_seq"))) noinstr s64
-wasm_vfs_write_seq(void)
+wasm_get_vfs_write_seq(void)
 {
 	return atomic64_read(&wasm_vfs_write_seq);
 }

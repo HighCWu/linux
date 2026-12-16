@@ -437,9 +437,9 @@ static int aio_reserve_user_ring(struct kioctx *ctx)
 	long result;
 	unsigned long addr;
 
-	result = wasm_user_v2_mmap(0, ALIGN(ctx->mmap_size, PAGE_SIZE),
-				   PROT_READ | PROT_WRITE,
-				   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	result = wasm_user_mmap(0, ALIGN(ctx->mmap_size, PAGE_SIZE),
+				PROT_READ | PROT_WRITE,
+				MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (IS_ERR_VALUE((unsigned long)result))
 		return (int)result;
 
