@@ -1272,11 +1272,12 @@ SYSCALL_DEFINE6(wasm_mmap, unsigned long, addr, size_t, len, unsigned long, prot
 		return -ENOMEM;
 	if ((flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) && !PAGE_ALIGNED(addr))
 		return -EINVAL;
-	/* Like NOMMU private copies, a read-only request does not imply enforced
-	 * write protection. WRITE implies READ in direct linear memory. Never
-	 * pretend to supply guard pages, read isolation or code loading. */
+	/* Like NOMMU private copies, a read-only or PROT_NONE request does not
+	 * imply enforced hardware protection. WRITE implies READ in direct
+	 * linear memory. Never pretend to supply guard traps, read isolation
+	 * or code loading. */
 	if ((flags & ~supported_flags) ||
-	    !prot || (prot & ~(PROT_READ | PROT_WRITE)))
+	    (prot & ~(PROT_READ | PROT_WRITE)))
 		return -EINVAL;
 	/* Older execution allocators admit READ or READ|WRITE only. */
 	if (prot & PROT_WRITE)
@@ -1343,6 +1344,39 @@ SYSCALL_DEFINE5(wasm_mremap, unsigned long, addr, unsigned long, old_len,
 							     new_rounded, flags,
 							     new_addr);
 	return wasm_user_mremap(addr, old_rounded, new_rounded, flags);
+}
+
+/* Direct linear memory has no hardware page protection bits. Validate
+ * alignment, supported flags and complete mapping coverage via the user
+ * allocator span query; unsupported PROT_EXEC or unmapped holes fail cleanly. */
+SYSCALL_DEFINE3(wasm_mprotect, unsigned long, addr, size_t, len, int, prot)
+{
+	unsigned long rounded, cursor, end;
+
+	if (!PAGE_ALIGNED(addr) || (prot & ~(PROT_READ | PROT_WRITE)))
+		return -EINVAL;
+	if (!len)
+		return 0;
+	if (check_add_overflow(len, PAGE_SIZE - 1, &rounded))
+		return -ENOMEM;
+	rounded &= PAGE_MASK;
+	if (check_add_overflow(addr, rounded, &end) || end > TASK_SIZE)
+		return -ENOMEM;
+
+	cursor = addr;
+	while (cursor < end) {
+		unsigned long remaining = (end - cursor) >> PAGE_SHIFT;
+		long span = wasm_user_mmap_query_span(cursor, remaining);
+
+		if (!span)
+			return -ENOMEM;
+		if (span < 0)
+			return span;
+		if ((unsigned long)span > remaining)
+			span = remaining;
+		cursor += (unsigned long)span << PAGE_SHIFT;
+	}
+	return 0;
 }
 
 /* No VMA or file writeback is invented here. All supported direct mappings

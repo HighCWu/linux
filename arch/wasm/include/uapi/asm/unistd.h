@@ -37,6 +37,9 @@ __SYSCALL(__NR_munmap, sys_wasm_munmap)
 #define __NR_mremap 216
 __SYSCALL(__NR_mremap, sys_wasm_mremap)
 
+#define __NR_mprotect 226
+__SYSCALL(__NR_mprotect, sys_wasm_mprotect)
+
 #define __NR_msync 227
 __SYSCALL(__NR_msync, sys_wasm_msync)
 
