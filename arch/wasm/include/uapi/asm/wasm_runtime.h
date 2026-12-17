@@ -7,7 +7,7 @@
  * boundary. Userspace runtimes may consume these read-only queries through
  * the host-bound Wasm import namespaces without linking kernel internals:
  *
- * - linux_user_poll_v1 / linux_user_poll_v2:
+ * - linux_user_poll:
  *     i32 checkpoint(void)
  *       Returns 0 on success or -WASM_ABI_EOPNOTSUPP (-95) when unsupported.
  *     i32 poll_needed(void)
@@ -15,22 +15,22 @@
  *       or periodic timer/RCU check requires entering checkpoint().
  *       Returns 1 as conservative fallback when unavailable.
  *
- * - linux_signal_v1:
+ * - linux_signal:
  *     i32 frame(uintptr_t stack, uintptr_t mask)
  *     i32 finish(uintptr_t stack, uintptr_t mask)
  *       Returns 0 on success or -95 when unsupported.
  *
- * - linux_signal_syscall_v1:
+ * - linux_signal_syscall:
  *     i32 abi(void)
  *       Returns 1 when signal syscall frame/finish hooks are supported, else 0.
  *     i32 frame(uintptr_t info)
  *     i32 finish(uintptr_t info)
  *
- * - linux_signal_cancel_v1:
+ * - linux_signal_cancel:
  *     i32 abi(void)
  *       Returns 1 when cooperative pthread cancellation ABI is available, else 0.
  *
- * - linux_vfs_seq_v1:
+ * - linux_vfs_seq:
  *     i64 read(void)
  *       Returns a strictly positive monotonic sequence number incremented on
  *       regular/shmem/tmpfs file data or size mutations across the VM.

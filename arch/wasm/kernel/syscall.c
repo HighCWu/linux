@@ -958,7 +958,7 @@ wasm_user_poll_nested(void)
 }
 
 /*
- * Fast read-only pre-check for cooperative user polling (linux_user_poll_v1
+ * Fast read-only pre-check for cooperative user polling (linux_user_poll
  * poll_needed). Returns 0 when no signal, reschedule, worker barrier, IRQ,
  * remote-VM request, or periodic RCU/timer check is due.
  */
