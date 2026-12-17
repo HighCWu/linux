@@ -10,6 +10,10 @@
 struct wasm_exec_args;
 struct wasm_remote_request;
 struct wasm_dynamic_file;
+struct seq_file;
+struct task_struct;
+
+int wasm_proc_pid_maps_show(struct seq_file *m, struct task_struct *task);
 
 enum wasm_remote_state {
 	WASM_REMOTE_IDLE,

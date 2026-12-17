@@ -13,10 +13,12 @@
 #include <linux/ptrace.h>
 #include <linux/random.h>
 #include <linux/sched/signal.h>
+#include <linux/seq_file.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/syscalls.h>
+#include <asm/mmu.h>
 #include <asm/wasm_imports.h>
 
 #ifdef CONFIG_WASM_ELF_CONTAINER
@@ -481,47 +483,6 @@ err:
 	return ret;
 }
 
-#ifdef CONFIG_COREDUMP
-struct wasm_core_note {
-	u32 pid;
-	u32 tid;
-	u32 signo;
-	u32 code;
-	u64 fault_addr;
-	char comm[TASK_COMM_LEN];
-	struct pt_regs regs;
-};
-
-static int wasm_core_dump_range(struct coredump_params *cprm, void *bounce,
-				size_t bounce_size, unsigned long start,
-				unsigned long dump_size)
-{
-	unsigned long offset = 0;
-
-	while (offset < dump_size) {
-		size_t chunk = min_t(unsigned long, dump_size - offset,
-				     bounce_size);
-		unsigned long uncopied;
-
-		if (fatal_signal_pending(current))
-			return 0;
-
-		uncopied = copy_from_user(bounce,
-					  (const void __user *)(start + offset),
-					  chunk);
-		if (uncopied) {
-			if (uncopied > chunk)
-				uncopied = chunk;
-			memset((char *)bounce + (chunk - uncopied), 0,
-			       uncopied);
-		}
-		if (!dump_emit(cprm, bounce, (int)chunk))
-			return 0;
-		offset += chunk;
-	}
-	return 1;
-}
-
 struct wasm_core_seg {
 	unsigned long start;
 	unsigned long size;
@@ -593,6 +554,80 @@ static int wasm_core_collect_segs(struct wasm_core_seg *segs, int max_segs)
 	}
 
 	return count;
+}
+
+int wasm_proc_pid_maps_show(struct seq_file *m, struct task_struct *task)
+{
+	struct wasm_core_seg *segs;
+	struct mm_struct *mm;
+	int count, i;
+
+	if (task != current || !task->mm)
+		return 0;
+
+	mm = task->mm;
+	segs = kvcalloc(WASM_CORE_MAX_SEGS, sizeof(*segs), GFP_KERNEL);
+	if (!segs)
+		return -ENOMEM;
+
+	count = wasm_core_collect_segs(segs, WASM_CORE_MAX_SEGS);
+	for (i = 0; i < count; i++) {
+		unsigned long start = segs[i].start;
+		unsigned long end = segs[i].start + segs[i].size;
+
+		seq_setwidth(m, 25 + sizeof(void *) * 6 - 1);
+		seq_printf(m, "%08lx-%08lx rw-p 00000000 00:00 0 ", start, end);
+		if (mm->start_brk && mm->brk > mm->start_brk &&
+		    start <= mm->start_brk && end >= mm->brk) {
+			seq_pad(m, ' ');
+			seq_puts(m, "[heap]");
+		}
+		seq_putc(m, '\n');
+	}
+
+	kvfree(segs);
+	return 0;
+}
+
+#ifdef CONFIG_COREDUMP
+struct wasm_core_note {
+	u32 pid;
+	u32 tid;
+	u32 signo;
+	u32 code;
+	u64 fault_addr;
+	char comm[TASK_COMM_LEN];
+	struct pt_regs regs;
+};
+
+static int wasm_core_dump_range(struct coredump_params *cprm, void *bounce,
+				size_t bounce_size, unsigned long start,
+				unsigned long dump_size)
+{
+	unsigned long offset = 0;
+
+	while (offset < dump_size) {
+		size_t chunk = min_t(unsigned long, dump_size - offset,
+				     bounce_size);
+		unsigned long uncopied;
+
+		if (fatal_signal_pending(current))
+			return 0;
+
+		uncopied = copy_from_user(bounce,
+					  (const void __user *)(start + offset),
+					  chunk);
+		if (uncopied) {
+			if (uncopied > chunk)
+				uncopied = chunk;
+			memset((char *)bounce + (chunk - uncopied), 0,
+			       uncopied);
+		}
+		if (!dump_emit(cprm, bounce, (int)chunk))
+			return 0;
+		offset += chunk;
+	}
+	return 1;
 }
 
 static int wasm_core_dump(struct coredump_params *cprm)

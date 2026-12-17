@@ -10,6 +10,11 @@
 #include <linux/seq_file.h>
 #include <linux/sched/mm.h>
 
+#ifdef CONFIG_WASM
+#include <asm/mmu.h>
+#define WASM_MAPS_SENTINEL ((void *)1UL)
+#endif
+
 #include "internal.h"
 
 /*
@@ -172,6 +177,13 @@ static int nommu_vma_show(struct seq_file *m, struct vm_area_struct *vma)
  */
 static int show_map(struct seq_file *m, void *_p)
 {
+#ifdef CONFIG_WASM
+	if (_p == WASM_MAPS_SENTINEL) {
+		struct proc_maps_private *priv = m->private;
+
+		return wasm_proc_pid_maps_show(m, priv->task);
+	}
+#endif
 	return nommu_vma_show(m, _p);
 }
 
@@ -220,7 +232,16 @@ static void *m_start(struct seq_file *m, loff_t *ppos)
 
 	vma_iter_init(&priv->iter, mm, last_addr);
 
-	return proc_get_vma(priv, ppos);
+	{
+		struct vm_area_struct *v = proc_get_vma(priv, ppos);
+#ifdef CONFIG_WASM
+		if (!v && last_addr == 0 && priv->task == current) {
+			*ppos = 1;
+			return WASM_MAPS_SENTINEL;
+		}
+#endif
+		return v;
+	}
 }
 
 static void m_stop(struct seq_file *m, void *v)
@@ -239,6 +260,12 @@ static void m_stop(struct seq_file *m, void *v)
 
 static void *m_next(struct seq_file *m, void *_p, loff_t *ppos)
 {
+#ifdef CONFIG_WASM
+	if (_p == WASM_MAPS_SENTINEL) {
+		*ppos = -1UL;
+		return NULL;
+	}
+#endif
 	return proc_get_vma(m->private, ppos);
 }
 
