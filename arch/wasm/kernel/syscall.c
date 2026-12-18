@@ -21,6 +21,7 @@
 #include <linux/resource.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
+#include <linux/sched/task.h>
 #include <linux/sched/xacct.h>
 #include <linux/seccomp.h>
 #include <linux/security.h>
@@ -28,6 +29,7 @@
 #include <linux/string.h>
 #include <linux/time.h>
 #include <linux/timekeeping.h>
+#include <linux/uaccess.h>
 #include <linux/uio.h>
 #ifdef CONFIG_WASM_MMAP_COPY_TEST
 #include <linux/slab.h>
@@ -1548,7 +1550,7 @@ SYSCALL_DEFINE5(wasm_mremap, unsigned long, addr, unsigned long, old_len,
 /* Direct linear memory has no hardware page protection bits. Validate
  * alignment, supported flags and complete mapping coverage via the user
  * allocator span query; unsupported PROT_EXEC or unmapped holes fail cleanly. */
-SYSCALL_DEFINE3(wasm_mprotect, unsigned long, addr, size_t, len, int, prot)
+static long wasm_do_mprotect(unsigned long addr, size_t len, unsigned long prot)
 {
 	unsigned long rounded, cursor, end;
 
@@ -1576,6 +1578,19 @@ SYSCALL_DEFINE3(wasm_mprotect, unsigned long, addr, size_t, len, int, prot)
 		cursor += (unsigned long)span << PAGE_SHIFT;
 	}
 	return 0;
+}
+
+SYSCALL_DEFINE3(wasm_mprotect, unsigned long, addr, size_t, len, int, prot)
+{
+	return wasm_do_mprotect(addr, len, (unsigned long)prot);
+}
+
+SYSCALL_DEFINE4(wasm_pkey_mprotect, unsigned long, start, size_t, len,
+		unsigned long, prot, int, pkey)
+{
+	if (pkey != -1 && pkey != 0)
+		return -EINVAL;
+	return wasm_do_mprotect(start, len, prot);
 }
 
 /* Direct linear memory pages are non-swappable and already resident in Wasm
@@ -1776,6 +1791,30 @@ SYSCALL_DEFINE5(wasm_process_madvise, int, pidfd,
 			return total ? total : -EINVAL;
 	}
 	return total;
+}
+
+SYSCALL_DEFINE2(wasm_process_mrelease, int, pidfd, unsigned int, flags)
+{
+	struct pid *pid;
+	struct task_struct *task;
+	unsigned int f_flags = 0;
+
+	if (flags)
+		return -EINVAL;
+
+	pid = pidfd_get_pid(pidfd, &f_flags);
+	if (IS_ERR(pid))
+		return PTR_ERR(pid);
+	task = get_pid_task(pid, PIDTYPE_PID);
+	put_pid(pid);
+	if (!task)
+		return -ESRCH;
+	if (!(task->flags & PF_EXITING)) {
+		put_task_struct(task);
+		return -EINVAL;
+	}
+	put_task_struct(task);
+	return 0;
 }
 
 SYSCALL_DEFINE2(wasm_munmap, unsigned long, addr, size_t, len)
