@@ -1,3 +1,4 @@
+#include <linux/capability.h>
 #include <linux/cred.h>
 #include <linux/entry-common.h>
 #include <linux/hrtimer.h>
@@ -1573,6 +1574,82 @@ SYSCALL_DEFINE3(wasm_mprotect, unsigned long, addr, size_t, len, int, prot)
 			span = remaining;
 		cursor += (unsigned long)span << PAGE_SHIFT;
 	}
+	return 0;
+}
+
+/* Direct linear memory pages are non-swappable and already resident in Wasm
+ * linear memory. Validate alignment, address bounds, RLIMIT_MEMLOCK, and
+ * complete mapping coverage via the user allocator span query. */
+static long wasm_validate_mlock_range(unsigned long start, size_t len,
+				      bool check_rlimit)
+{
+	unsigned long addr, rounded, end, cursor;
+	unsigned long lock_limit;
+
+	if (!len)
+		return 0;
+
+	addr = start & PAGE_MASK;
+	if (check_add_overflow(len, (start & ~PAGE_MASK) + PAGE_SIZE - 1,
+			       &rounded))
+		return -ENOMEM;
+	rounded &= PAGE_MASK;
+	if (check_add_overflow(addr, rounded, &end) || end > TASK_SIZE)
+		return -ENOMEM;
+
+	if (check_rlimit && !capable(CAP_IPC_LOCK)) {
+		lock_limit = rlimit(RLIMIT_MEMLOCK);
+		if (!lock_limit)
+			return -EPERM;
+		if (rounded > lock_limit)
+			return -ENOMEM;
+	}
+
+	cursor = addr;
+	while (cursor < end) {
+		unsigned long remaining = (end - cursor) >> PAGE_SHIFT;
+		long span = wasm_user_mmap_query_span(cursor, remaining);
+
+		if (!span)
+			return -ENOMEM;
+		if (span < 0)
+			return span;
+		if ((unsigned long)span > remaining)
+			span = remaining;
+		cursor += (unsigned long)span << PAGE_SHIFT;
+	}
+	return 0;
+}
+
+SYSCALL_DEFINE2(wasm_mlock, unsigned long, start, size_t, len)
+{
+	return wasm_validate_mlock_range(start, len, true);
+}
+
+SYSCALL_DEFINE3(wasm_mlock2, unsigned long, start, size_t, len, int, flags)
+{
+	if (flags & ~MLOCK_ONFAULT)
+		return -EINVAL;
+	return wasm_validate_mlock_range(start, len, true);
+}
+
+SYSCALL_DEFINE2(wasm_munlock, unsigned long, start, size_t, len)
+{
+	return wasm_validate_mlock_range(start, len, false);
+}
+
+SYSCALL_DEFINE1(wasm_mlockall, int, flags)
+{
+	if (!flags || (flags & ~(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT)) ||
+	    flags == MCL_ONFAULT)
+		return -EINVAL;
+	if (!capable(CAP_IPC_LOCK) && !rlimit(RLIMIT_MEMLOCK))
+		return -EPERM;
+	return 0;
+}
+
+SYSCALL_DEFINE0(wasm_munlockall)
+{
 	return 0;
 }
 

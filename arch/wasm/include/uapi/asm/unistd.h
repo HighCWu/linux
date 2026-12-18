@@ -43,8 +43,23 @@ __SYSCALL(__NR_mprotect, sys_wasm_mprotect)
 #define __NR_msync 227
 __SYSCALL(__NR_msync, sys_wasm_msync)
 
+#define __NR_mlock 228
+__SYSCALL(__NR_mlock, sys_wasm_mlock)
+
+#define __NR_munlock 229
+__SYSCALL(__NR_munlock, sys_wasm_munlock)
+
+#define __NR_mlockall 230
+__SYSCALL(__NR_mlockall, sys_wasm_mlockall)
+
+#define __NR_munlockall 231
+__SYSCALL(__NR_munlockall, sys_wasm_munlockall)
+
 #define __NR_madvise 233
 __SYSCALL(__NR_madvise, sys_wasm_madvise)
+
+#define __NR_mlock2 284
+__SYSCALL(__NR_mlock2, sys_wasm_mlock2)
 
 #define __NR3264_mmap 222
 __SYSCALL(__NR3264_mmap, sys_wasm_mmap)
