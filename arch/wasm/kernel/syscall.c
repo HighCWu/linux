@@ -1809,6 +1809,10 @@ SYSCALL_DEFINE5(wasm_process_madvise, int, pidfd,
 	case MADV_WILLNEED:
 	case MADV_COLLAPSE:
 	case MADV_DONTNEED:
+	case MADV_DONTNEED_LOCKED:
+	case MADV_FREE:
+	case MADV_POPULATE_READ:
+	case MADV_POPULATE_WRITE:
 		break;
 	default:
 		return -EINVAL;
