@@ -1,3 +1,4 @@
+#include <linux/cred.h>
 #include <linux/entry-common.h>
 #include <linux/fdtable.h>
 #include <linux/file.h>
@@ -416,11 +417,28 @@ static noinline long wasm_try_fast_leaf0_slow(long nr, struct task_struct *tsk,
 	struct pid *pid;
 	long ret;
 
-	if (nr != __NR_getppid && nr != __NR_getpid && nr != __NR_gettid)
+	if (nr != __NR_getppid && nr != __NR_getpid && nr != __NR_gettid &&
+	    nr != __NR_getuid && nr != __NR_geteuid &&
+	    nr != __NR_getgid && nr != __NR_getegid)
 		return -1;
 
 	set_current_syscall_countdown(count - 1);
 	instrumentation_begin();
+	if (nr == __NR_getuid || nr == __NR_geteuid ||
+	    nr == __NR_getgid || nr == __NR_getegid) {
+		const struct cred *cred = current_cred();
+
+		if (nr == __NR_getuid)
+			ret = from_kuid_munged(cred->user_ns, cred->uid);
+		else if (nr == __NR_geteuid)
+			ret = from_kuid_munged(cred->user_ns, cred->euid);
+		else if (nr == __NR_getgid)
+			ret = from_kgid_munged(cred->user_ns, cred->gid);
+		else
+			ret = from_kgid_munged(cred->user_ns, cred->egid);
+		instrumentation_end();
+		return ret;
+	}
 	pid = tsk->thread_pid;
 	if (likely(pid && pid->level == 0)) {
 		if (nr == __NR_getppid) {
@@ -489,6 +507,19 @@ static __always_inline long wasm_try_fast_leaf0(long nr)
 		if (nr == __NR_gettid) {
 			set_current_syscall_countdown(count - 1);
 			return tsk->pid;
+		}
+		if (nr == __NR_getuid || nr == __NR_geteuid ||
+		    nr == __NR_getgid || nr == __NR_getegid) {
+			const struct cred *cred = current_cred();
+
+			set_current_syscall_countdown(count - 1);
+			if (nr == __NR_getuid)
+				return from_kuid_munged(cred->user_ns, cred->uid);
+			if (nr == __NR_geteuid)
+				return from_kuid_munged(cred->user_ns, cred->euid);
+			if (nr == __NR_getgid)
+				return from_kgid_munged(cred->user_ns, cred->gid);
+			return from_kgid_munged(cred->user_ns, cred->egid);
 		}
 		return -1;
 	}
