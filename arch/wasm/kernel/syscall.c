@@ -462,6 +462,26 @@ static noinline long wasm_fast_getresgid(gid_t __user *rgidp,
 	return retval;
 }
 
+static noinline long wasm_fast_getpgid0(void)
+{
+	long ret;
+
+	rcu_read_lock();
+	ret = task_pgrp_vnr(current);
+	rcu_read_unlock();
+	return ret;
+}
+
+static noinline long wasm_fast_getsid0(void)
+{
+	long ret;
+
+	rcu_read_lock();
+	ret = task_session_vnr(current);
+	rcu_read_unlock();
+	return ret;
+}
+
 static noinline long wasm_syscall_finish_slow(struct pt_regs *regs, long nr,
 					      unsigned long arg0,
 					      unsigned long arg1,
@@ -638,11 +658,15 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 	    nr != WASM_FAST_CLOCK_GETRES_NR &&
 	    nr != __NR_getcpu &&
 	    nr != __NR_getresuid &&
-	    nr != __NR_getresgid
+	    nr != __NR_getresgid &&
+	    nr != __NR_getpgid &&
+	    nr != __NR_getsid
 #ifdef __NR_gettimeofday
 	    && nr != __NR_gettimeofday
 #endif
 	    )
+		return false;
+	if ((nr == __NR_getpgid || nr == __NR_getsid) && arg0 != 0)
 		return false;
 	if ((nr == WASM_FAST_CLOCK_GETTIME_NR ||
 	     nr == WASM_FAST_CLOCK_GETRES_NR) &&
@@ -703,6 +727,10 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 		ret = wasm_fast_getresgid((gid_t __user *)arg0,
 					  (gid_t __user *)arg1,
 					  (gid_t __user *)arg2);
+	else if (nr == __NR_getpgid)
+		ret = wasm_fast_getpgid0();
+	else if (nr == __NR_getsid)
+		ret = wasm_fast_getsid0();
 #ifdef __NR_gettimeofday
 	else
 		ret = wasm_fast_gettimeofday(
@@ -750,7 +778,9 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 	long ret;
 
 	if (unlikely(nr == __NR_getppid || nr == __NR_getpid ||
-		     nr == __NR_gettid)) {
+		     nr == __NR_gettid || nr == __NR_getuid ||
+		     nr == __NR_geteuid || nr == __NR_getgid ||
+		     nr == __NR_getegid)) {
 		ret = wasm_try_fast_leaf0(nr);
 		if (ret >= 0)
 			return ret;
