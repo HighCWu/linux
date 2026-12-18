@@ -428,6 +428,40 @@ static noinline long wasm_fast_gettimeofday(struct __kernel_old_timeval __user *
 }
 #endif
 
+static noinline long wasm_fast_getresuid(uid_t __user *ruidp,
+					 uid_t __user *euidp,
+					 uid_t __user *suidp)
+{
+	const struct cred *cred = current_cred();
+	int retval;
+
+	retval = put_user(from_kuid_munged(cred->user_ns, cred->uid), ruidp);
+	if (!retval)
+		retval = put_user(from_kuid_munged(cred->user_ns, cred->euid),
+				  euidp);
+	if (!retval)
+		retval = put_user(from_kuid_munged(cred->user_ns, cred->suid),
+				  suidp);
+	return retval;
+}
+
+static noinline long wasm_fast_getresgid(gid_t __user *rgidp,
+					 gid_t __user *egidp,
+					 gid_t __user *sgidp)
+{
+	const struct cred *cred = current_cred();
+	int retval;
+
+	retval = put_user(from_kgid_munged(cred->user_ns, cred->gid), rgidp);
+	if (!retval)
+		retval = put_user(from_kgid_munged(cred->user_ns, cred->egid),
+				  egidp);
+	if (!retval)
+		retval = put_user(from_kgid_munged(cred->user_ns, cred->sgid),
+				  sgidp);
+	return retval;
+}
+
 static noinline long wasm_syscall_finish_slow(struct pt_regs *regs, long nr,
 					      unsigned long arg0,
 					      unsigned long arg1,
@@ -602,7 +636,9 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 	if (nr != __NR_read && nr != __NR_write &&
 	    nr != WASM_FAST_CLOCK_GETTIME_NR &&
 	    nr != WASM_FAST_CLOCK_GETRES_NR &&
-	    nr != __NR_getcpu
+	    nr != __NR_getcpu &&
+	    nr != __NR_getresuid &&
+	    nr != __NR_getresgid
 #ifdef __NR_gettimeofday
 	    && nr != __NR_gettimeofday
 #endif
@@ -659,6 +695,14 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 	else if (nr == __NR_getcpu)
 		ret = wasm_fast_getcpu((unsigned __user *)arg0,
 				       (unsigned __user *)arg1);
+	else if (nr == __NR_getresuid)
+		ret = wasm_fast_getresuid((uid_t __user *)arg0,
+					  (uid_t __user *)arg1,
+					  (uid_t __user *)arg2);
+	else if (nr == __NR_getresgid)
+		ret = wasm_fast_getresgid((gid_t __user *)arg0,
+					  (gid_t __user *)arg1,
+					  (gid_t __user *)arg2);
 #ifdef __NR_gettimeofday
 	else
 		ret = wasm_fast_gettimeofday(
