@@ -1,5 +1,6 @@
 #include <linux/cred.h>
 #include <linux/entry-common.h>
+#include <linux/hrtimer.h>
 #include <linux/fdtable.h>
 #include <linux/file.h>
 #include <linux/fsnotify.h>
@@ -114,8 +115,10 @@ static noinline void wasm_syscall_periodic_work(void)
 
 #ifdef CONFIG_64BIT
 #define WASM_FAST_CLOCK_GETTIME_NR __NR_clock_gettime
+#define WASM_FAST_CLOCK_GETRES_NR __NR_clock_getres
 #else
 #define WASM_FAST_CLOCK_GETTIME_NR __NR_clock_gettime64
+#define WASM_FAST_CLOCK_GETRES_NR __NR_clock_getres_time64
 #endif
 
 #define WASM_FAST_SYSCALL_ENABLED                                       \
@@ -366,6 +369,33 @@ static noinline long wasm_fast_clock_gettime(clockid_t clkid,
 	return put_timespec64(&ts, tp) ? -EFAULT : 0;
 }
 
+static noinline long wasm_fast_clock_getres(clockid_t clkid,
+					    struct __kernel_timespec __user *tp)
+{
+	struct timespec64 ts;
+
+	switch (clkid) {
+	case CLOCK_MONOTONIC:
+	case CLOCK_REALTIME:
+	case CLOCK_BOOTTIME:
+	case CLOCK_MONOTONIC_RAW:
+	case CLOCK_TAI:
+		ts.tv_sec = 0;
+		ts.tv_nsec = hrtimer_resolution;
+		break;
+	case CLOCK_MONOTONIC_COARSE:
+	case CLOCK_REALTIME_COARSE:
+		ts.tv_sec = 0;
+		ts.tv_nsec = LOW_RES_NSEC;
+		break;
+	default:
+		return -EINVAL;
+	}
+	if (!tp)
+		return 0;
+	return put_timespec64(&ts, tp) ? -EFAULT : 0;
+}
+
 static noinline long wasm_syscall_finish_slow(struct pt_regs *regs, long nr,
 					      unsigned long arg0,
 					      unsigned long arg1,
@@ -538,9 +568,11 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 	if (!WASM_FAST_SYSCALL_ENABLED)
 		return false;
 	if (nr != __NR_read && nr != __NR_write &&
-	    nr != WASM_FAST_CLOCK_GETTIME_NR)
+	    nr != WASM_FAST_CLOCK_GETTIME_NR &&
+	    nr != WASM_FAST_CLOCK_GETRES_NR)
 		return false;
-	if (nr == WASM_FAST_CLOCK_GETTIME_NR &&
+	if ((nr == WASM_FAST_CLOCK_GETTIME_NR ||
+	     nr == WASM_FAST_CLOCK_GETRES_NR) &&
 	    arg0 != CLOCK_MONOTONIC && arg0 != CLOCK_REALTIME &&
 	    arg0 != CLOCK_BOOTTIME && arg0 != CLOCK_MONOTONIC_RAW &&
 	    arg0 != CLOCK_TAI && arg0 != CLOCK_MONOTONIC_COARSE &&
@@ -579,8 +611,12 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 	else if (nr == __NR_write)
 		ret = ksys_write((unsigned int)arg0, (const char __user *)arg1,
 				 (size_t)arg2);
-	else
+	else if (nr == WASM_FAST_CLOCK_GETTIME_NR)
 		ret = wasm_fast_clock_gettime(
+			(clockid_t)arg0,
+			(struct __kernel_timespec __user *)arg1);
+	else
+		ret = wasm_fast_clock_getres(
 			(clockid_t)arg0,
 			(struct __kernel_timespec __user *)arg1);
 
