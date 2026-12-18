@@ -14,6 +14,7 @@
 #include <linux/random.h>
 #include <linux/sched/signal.h>
 #include <linux/seq_file.h>
+#include <linux/signal.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -247,7 +248,9 @@ static void create_wasm_auxv(unsigned long *auxv,
 		*auxv++ = (val); \
 	} while (0)
 	NEW_AUX_ENT(AT_HWCAP, 0);
+	NEW_AUX_ENT(AT_HWCAP2, 0);
 	NEW_AUX_ENT(AT_PAGESZ, PAGE_SIZE);
+	NEW_AUX_ENT(AT_MINSIGSTKSZ, MINSIGSTKSZ);
 	NEW_AUX_ENT(AT_CLKTCK, CLOCKS_PER_SEC);
 	if (exec->preserve_argv0)
 		flags |= AT_FLAGS_PRESERVE_ARGV0;
