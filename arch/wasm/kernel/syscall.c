@@ -396,6 +396,38 @@ static noinline long wasm_fast_clock_getres(clockid_t clkid,
 	return put_timespec64(&ts, tp) ? -EFAULT : 0;
 }
 
+static noinline long wasm_fast_getcpu(unsigned __user *cpup,
+				      unsigned __user *nodep)
+{
+	unsigned int cpu = raw_smp_processor_id();
+
+	if (cpup && put_user(cpu, cpup))
+		return -EFAULT;
+	if (nodep && put_user(cpu_to_node(cpu), nodep))
+		return -EFAULT;
+	return 0;
+}
+
+#ifdef __NR_gettimeofday
+static noinline long wasm_fast_gettimeofday(struct __kernel_old_timeval __user *tv,
+					    struct timezone __user *tz)
+{
+	struct timespec64 ts;
+	struct __kernel_old_timeval ktv;
+
+	if (unlikely(tz != NULL)) {
+		if (copy_to_user(tz, &sys_tz, sizeof(sys_tz)))
+			return -EFAULT;
+	}
+	if (!tv)
+		return 0;
+	ktime_get_real_ts64(&ts);
+	ktv.tv_sec = ts.tv_sec;
+	ktv.tv_usec = ts.tv_nsec / 1000;
+	return copy_to_user(tv, &ktv, sizeof(ktv)) ? -EFAULT : 0;
+}
+#endif
+
 static noinline long wasm_syscall_finish_slow(struct pt_regs *regs, long nr,
 					      unsigned long arg0,
 					      unsigned long arg1,
@@ -569,7 +601,12 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 		return false;
 	if (nr != __NR_read && nr != __NR_write &&
 	    nr != WASM_FAST_CLOCK_GETTIME_NR &&
-	    nr != WASM_FAST_CLOCK_GETRES_NR)
+	    nr != WASM_FAST_CLOCK_GETRES_NR &&
+	    nr != __NR_getcpu
+#ifdef __NR_gettimeofday
+	    && nr != __NR_gettimeofday
+#endif
+	    )
 		return false;
 	if ((nr == WASM_FAST_CLOCK_GETTIME_NR ||
 	     nr == WASM_FAST_CLOCK_GETRES_NR) &&
@@ -615,10 +652,22 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 		ret = wasm_fast_clock_gettime(
 			(clockid_t)arg0,
 			(struct __kernel_timespec __user *)arg1);
-	else
+	else if (nr == WASM_FAST_CLOCK_GETRES_NR)
 		ret = wasm_fast_clock_getres(
 			(clockid_t)arg0,
 			(struct __kernel_timespec __user *)arg1);
+	else if (nr == __NR_getcpu)
+		ret = wasm_fast_getcpu((unsigned __user *)arg0,
+				       (unsigned __user *)arg1);
+#ifdef __NR_gettimeofday
+	else
+		ret = wasm_fast_gettimeofday(
+			(struct __kernel_old_timeval __user *)arg0,
+			(struct timezone __user *)arg1);
+#else
+	else
+		ret = -ENOSYS;
+#endif
 
 	raw_local_irq_disable();
 	ti_work = read_thread_flags();
