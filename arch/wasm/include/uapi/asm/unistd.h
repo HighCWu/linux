@@ -16,10 +16,26 @@
 #define __ARCH_WANT_NO_MEMORY_SYSCALLS
 #define __ARCH_WANT_NO_RT_SIGRETURN
 
-/* Keep the generic syscall number and use the Wasm mapping query. */
+/* Keep generic syscall numbers and route to Wasm direct-memory implementations. */
+#define sys_mprotect sys_wasm_mprotect
+#define sys_msync sys_wasm_msync
+#define sys_mlock sys_wasm_mlock
+#define sys_munlock sys_wasm_munlock
+#define sys_mlockall sys_wasm_mlockall
+#define sys_munlockall sys_wasm_munlockall
 #define sys_mincore sys_wasm_mincore
+#define sys_madvise sys_wasm_madvise
+#define sys_mlock2 sys_wasm_mlock2
 #include <asm-generic/unistd.h>
+#undef sys_mlock2
+#undef sys_madvise
 #undef sys_mincore
+#undef sys_munlockall
+#undef sys_mlockall
+#undef sys_munlock
+#undef sys_mlock
+#undef sys_msync
+#undef sys_mprotect
 
 /*
  * wasm keeps the generic NOMMU memory syscalls disabled: their VMA and file
@@ -36,30 +52,6 @@ __SYSCALL(__NR_munmap, sys_wasm_munmap)
 
 #define __NR_mremap 216
 __SYSCALL(__NR_mremap, sys_wasm_mremap)
-
-#define __NR_mprotect 226
-__SYSCALL(__NR_mprotect, sys_wasm_mprotect)
-
-#define __NR_msync 227
-__SYSCALL(__NR_msync, sys_wasm_msync)
-
-#define __NR_mlock 228
-__SYSCALL(__NR_mlock, sys_wasm_mlock)
-
-#define __NR_munlock 229
-__SYSCALL(__NR_munlock, sys_wasm_munlock)
-
-#define __NR_mlockall 230
-__SYSCALL(__NR_mlockall, sys_wasm_mlockall)
-
-#define __NR_munlockall 231
-__SYSCALL(__NR_munlockall, sys_wasm_munlockall)
-
-#define __NR_madvise 233
-__SYSCALL(__NR_madvise, sys_wasm_madvise)
-
-#define __NR_mlock2 284
-__SYSCALL(__NR_mlock2, sys_wasm_mlock2)
 
 #define __NR3264_mmap 222
 __SYSCALL(__NR3264_mmap, sys_wasm_mmap)
