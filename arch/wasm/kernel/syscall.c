@@ -1593,6 +1593,35 @@ SYSCALL_DEFINE4(wasm_pkey_mprotect, unsigned long, start, size_t, len,
 	return wasm_do_mprotect(start, len, prot);
 }
 
+SYSCALL_DEFINE2(wasm_pkey_alloc, unsigned long, flags, unsigned long, init_val)
+{
+	if (flags || (init_val & ~(PKEY_DISABLE_ACCESS | PKEY_DISABLE_WRITE)))
+		return -EINVAL;
+	return -ENOSPC;
+}
+
+SYSCALL_DEFINE1(wasm_pkey_free, int, pkey)
+{
+	return -EINVAL;
+}
+
+SYSCALL_DEFINE3(wasm_mseal, unsigned long, start, size_t, len,
+		unsigned long, flags)
+{
+	unsigned long rounded, end;
+
+	if (flags || !PAGE_ALIGNED(start))
+		return -EINVAL;
+	if (!len)
+		return 0;
+	if (check_add_overflow(len, PAGE_SIZE - 1, &rounded))
+		return -ENOMEM;
+	rounded &= PAGE_MASK;
+	if (check_add_overflow(start, rounded, &end) || end > TASK_SIZE)
+		return -ENOMEM;
+	return wasm_validate_mlock_range(start, rounded, false);
+}
+
 /* Direct linear memory pages are non-swappable and already resident in Wasm
  * linear memory. Validate alignment, address bounds, RLIMIT_MEMLOCK, and
  * complete mapping coverage via the user allocator span query. */

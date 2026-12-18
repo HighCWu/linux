@@ -27,11 +27,17 @@
 #define sys_madvise sys_wasm_madvise
 #define sys_mlock2 sys_wasm_mlock2
 #define sys_pkey_mprotect sys_wasm_pkey_mprotect
+#define sys_pkey_alloc sys_wasm_pkey_alloc
+#define sys_pkey_free sys_wasm_pkey_free
+#define sys_mseal sys_wasm_mseal
 #define sys_process_madvise sys_wasm_process_madvise
 #define sys_process_mrelease sys_wasm_process_mrelease
 #include <asm-generic/unistd.h>
 #undef sys_process_mrelease
 #undef sys_process_madvise
+#undef sys_mseal
+#undef sys_pkey_free
+#undef sys_pkey_alloc
 #undef sys_pkey_mprotect
 #undef sys_mlock2
 #undef sys_madvise
