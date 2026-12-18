@@ -30,11 +30,13 @@
 #define sys_pkey_alloc sys_wasm_pkey_alloc
 #define sys_pkey_free sys_wasm_pkey_free
 #define sys_mseal sys_wasm_mseal
+#define sys_map_shadow_stack sys_wasm_map_shadow_stack
 #define sys_process_madvise sys_wasm_process_madvise
 #define sys_process_mrelease sys_wasm_process_mrelease
 #include <asm-generic/unistd.h>
 #undef sys_process_mrelease
 #undef sys_process_madvise
+#undef sys_map_shadow_stack
 #undef sys_mseal
 #undef sys_pkey_free
 #undef sys_pkey_alloc
