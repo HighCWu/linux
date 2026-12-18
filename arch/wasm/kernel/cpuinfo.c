@@ -8,8 +8,16 @@ static int c_show(struct seq_file *m, void *v)
 	 * IPI callback: a Wasm CPU executing userspace without a kernel entry
 	 * cannot service it, and reading proc must not stop that computation. */
 	for_each_online_cpu(cpu) {
-		seq_printf(m, "processor       : %d\n", cpu);
-		seq_printf(m, "\n");
+		seq_printf(m, "processor\t: %d\n", cpu);
+#ifdef CONFIG_64BIT
+		seq_puts(m, "model name\t: WebAssembly (wasm64)\n");
+		seq_puts(m, "BogoMIPS\t: 1000.00\n");
+		seq_puts(m, "Features\t: simd relaxed-simd tail-call atomics memory64\n\n");
+#else
+		seq_puts(m, "model name\t: WebAssembly (wasm32)\n");
+		seq_puts(m, "BogoMIPS\t: 1000.00\n");
+		seq_puts(m, "Features\t: simd relaxed-simd tail-call atomics\n\n");
+#endif
 	}
 
 	return 0;

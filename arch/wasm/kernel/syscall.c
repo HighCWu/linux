@@ -1442,7 +1442,8 @@ SYSCALL_DEFINE6(wasm_mmap, unsigned long, addr, size_t, len, unsigned long, prot
 	/* Resident private backing satisfies population hints. Stack and the
 	 * historical executable/deny-write hints do not grant page permissions. */
 	const unsigned long advisory_flags = MAP_NORESERVE | MAP_POPULATE |
-		MAP_NONBLOCK | MAP_STACK | MAP_DENYWRITE | MAP_EXECUTABLE;
+		MAP_NONBLOCK | MAP_STACK | MAP_DENYWRITE | MAP_EXECUTABLE |
+		MAP_LOCKED;
 	const unsigned long supported_flags = MAP_PRIVATE | MAP_ANONYMOUS |
 		MAP_FIXED | MAP_FIXED_NOREPLACE | advisory_flags;
 
@@ -1488,6 +1489,14 @@ SYSCALL_DEFINE6(wasm_mmap, unsigned long, addr, size_t, len, unsigned long, prot
 	if ((flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) &&
 	    (addr >= TASK_SIZE || ALIGN(len, PAGE_SIZE) > TASK_SIZE - addr))
 		return -ENOMEM;
+	if ((flags & MAP_LOCKED) && !capable(CAP_IPC_LOCK)) {
+		unsigned long lock_limit = rlimit(RLIMIT_MEMLOCK);
+
+		if (!lock_limit)
+			return -EPERM;
+		if (ALIGN(len, PAGE_SIZE) > lock_limit)
+			return -ENOMEM;
+	}
 	if ((flags & MAP_FIXED) && !(flags & MAP_FIXED_NOREPLACE))
 		return wasm_user_mmap_fixed(addr, ALIGN(len, PAGE_SIZE));
 	/* NOREPLACE takes priority even when the caller also supplies FIXED.
