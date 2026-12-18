@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Bounded eager private copies, not an MMU, shared mappings or page protection. */
 #include <linux/atomic.h>
+#include <linux/capability.h>
 #include <linux/erofs.h>
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
+#include <linux/resource.h>
 #include <linux/security.h>
 #include <linux/sched/signal.h>
 #include <linux/slab.h>
@@ -355,7 +357,8 @@ long wasm_mmap_file(unsigned long addr, unsigned long length,
 	 * hints need no additional work, and historical executable/deny-write
 	 * hints do not grant execute permission or lock the source file. */
 	const unsigned long advisory_flags = MAP_POPULATE | MAP_NONBLOCK |
-		MAP_NORESERVE | MAP_STACK | MAP_DENYWRITE | MAP_EXECUTABLE;
+		MAP_NORESERVE | MAP_STACK | MAP_DENYWRITE | MAP_EXECUTABLE |
+		MAP_LOCKED;
 	u64 offset = raw_offset;
 	struct file *file;
 	unsigned long capabilities;
@@ -375,6 +378,14 @@ long wasm_mmap_file(unsigned long addr, unsigned long length,
 		return -EINVAL;
 	if (length > ULONG_MAX - (PAGE_SIZE - 1))
 		return -ENOMEM;
+	if ((flags & MAP_LOCKED) && !capable(CAP_IPC_LOCK)) {
+		unsigned long lock_limit = rlimit(RLIMIT_MEMLOCK);
+
+		if (!lock_limit)
+			return -EPERM;
+		if (ALIGN(length, PAGE_SIZE) > lock_limit)
+			return -ENOMEM;
+	}
 #ifdef CONFIG_WASM_FILE_MMAP_STREAM
 	stream = wasm_user_mmap_stream_capabilities() & 1;
 #endif
