@@ -28,6 +28,7 @@
 #include <linux/string.h>
 #include <linux/time.h>
 #include <linux/timekeeping.h>
+#include <linux/uio.h>
 #ifdef CONFIG_WASM_MMAP_COPY_TEST
 #include <linux/slab.h>
 #endif
@@ -1675,13 +1676,11 @@ SYSCALL_DEFINE3(wasm_msync, unsigned long, addr, size_t, len, int, flags)
 /* These hints apply only to registered direct mappings. DONTNEED and FREE
  * discard anonymous bytes, not address reservations or Wasm memory capacity.
  * FREE permits immediate discard; the direct allocator chooses that policy. */
-SYSCALL_DEFINE3(wasm_madvise, unsigned long, addr, size_t, len, int, advice)
+static long wasm_do_madvise_range(unsigned long addr, size_t len, int advice)
 {
 	unsigned long rounded, end;
 
 	if (!PAGE_ALIGNED(addr) ||
-	    ((advice < MADV_NORMAL || advice > MADV_DONTNEED) && advice != MADV_FREE &&
-	     advice != MADV_WIPEONFORK && advice != MADV_KEEPONFORK) ||
 	    check_add_overflow(len, PAGE_SIZE - 1, &rounded))
 		return -EINVAL;
 	if (!len)
@@ -1691,7 +1690,92 @@ SYSCALL_DEFINE3(wasm_madvise, unsigned long, addr, size_t, len, int, advice)
 		return -EINVAL;
 	if (end > TASK_SIZE)
 		return -ENOMEM;
-	return wasm_user_madvise(addr, rounded, advice);
+
+	if ((advice >= MADV_NORMAL && advice <= MADV_DONTNEED) ||
+	    advice == MADV_FREE || advice == MADV_WIPEONFORK ||
+	    advice == MADV_KEEPONFORK)
+		return wasm_user_madvise(addr, rounded, advice);
+
+	if (advice == MADV_DONTNEED_LOCKED)
+		return wasm_user_madvise(addr, rounded, MADV_DONTNEED);
+
+	switch (advice) {
+	case MADV_COLD:
+	case MADV_PAGEOUT:
+	case MADV_POPULATE_READ:
+	case MADV_POPULATE_WRITE:
+	case MADV_DONTDUMP:
+	case MADV_DODUMP:
+	case MADV_HUGEPAGE:
+	case MADV_NOHUGEPAGE:
+	case MADV_MERGEABLE:
+	case MADV_UNMERGEABLE:
+	case MADV_COLLAPSE:
+		return wasm_validate_mlock_range(addr, rounded, false);
+	default:
+		return -EINVAL;
+	}
+}
+
+SYSCALL_DEFINE3(wasm_madvise, unsigned long, addr, size_t, len, int, advice)
+{
+	return wasm_do_madvise_range(addr, len, advice);
+}
+
+SYSCALL_DEFINE5(wasm_process_madvise, int, pidfd,
+		const struct iovec __user *, vec, size_t, vlen,
+		int, behavior, unsigned int, flags)
+{
+	struct pid *pid;
+	struct task_struct *task;
+	unsigned int f_flags = 0;
+	ssize_t total = 0;
+	size_t i;
+
+	if (flags != 0 || vlen > UIO_MAXIOV)
+		return -EINVAL;
+	switch (behavior) {
+	case MADV_COLD:
+	case MADV_PAGEOUT:
+	case MADV_WILLNEED:
+	case MADV_COLLAPSE:
+	case MADV_DONTNEED:
+		break;
+	default:
+		return -EINVAL;
+	}
+	if (!vlen)
+		return 0;
+
+	pid = pidfd_get_pid(pidfd, &f_flags);
+	if (IS_ERR(pid))
+		return PTR_ERR(pid);
+	task = get_pid_task(pid, PIDTYPE_PID);
+	put_pid(pid);
+	if (!task)
+		return -ESRCH;
+	if (task->mm != current->mm) {
+		put_task_struct(task);
+		return -EOPNOTSUPP;
+	}
+	put_task_struct(task);
+
+	for (i = 0; i < vlen; i++) {
+		struct iovec iov;
+		long ret;
+
+		if (copy_from_user(&iov, &vec[i], sizeof(iov)))
+			return total ? total : -EFAULT;
+		if (!iov.iov_len)
+			continue;
+		ret = wasm_do_madvise_range((unsigned long)iov.iov_base,
+					    iov.iov_len, behavior);
+		if (ret < 0)
+			return total ? total : ret;
+		if (check_add_overflow(total, (ssize_t)iov.iov_len, &total))
+			return total ? total : -EINVAL;
+	}
+	return total;
 }
 
 SYSCALL_DEFINE2(wasm_munmap, unsigned long, addr, size_t, len)

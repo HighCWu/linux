@@ -26,7 +26,9 @@
 #define sys_mincore sys_wasm_mincore
 #define sys_madvise sys_wasm_madvise
 #define sys_mlock2 sys_wasm_mlock2
+#define sys_process_madvise sys_wasm_process_madvise
 #include <asm-generic/unistd.h>
+#undef sys_process_madvise
 #undef sys_mlock2
 #undef sys_madvise
 #undef sys_mincore
