@@ -347,6 +347,12 @@ static noinline long wasm_fast_clock_gettime(clockid_t clkid,
 	case CLOCK_BOOTTIME:
 		ktime_get_boottime_ts64(&ts);
 		break;
+	case CLOCK_MONOTONIC_RAW:
+		ktime_get_raw_ts64(&ts);
+		break;
+	case CLOCK_TAI:
+		ktime_get_clocktai_ts64(&ts);
+		break;
 	case CLOCK_MONOTONIC_COARSE:
 		ktime_get_coarse_ts64(&ts);
 		break;
@@ -505,7 +511,8 @@ static __always_inline bool wasm_try_fast3(long nr, unsigned long arg0,
 		return false;
 	if (nr == WASM_FAST_CLOCK_GETTIME_NR &&
 	    arg0 != CLOCK_MONOTONIC && arg0 != CLOCK_REALTIME &&
-	    arg0 != CLOCK_BOOTTIME && arg0 != CLOCK_MONOTONIC_COARSE &&
+	    arg0 != CLOCK_BOOTTIME && arg0 != CLOCK_MONOTONIC_RAW &&
+	    arg0 != CLOCK_TAI && arg0 != CLOCK_MONOTONIC_COARSE &&
 	    arg0 != CLOCK_REALTIME_COARSE)
 		return false;
 
